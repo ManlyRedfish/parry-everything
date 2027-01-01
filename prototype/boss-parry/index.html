@@ -1,0 +1,1471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Themed boss parry (throwaway structure test)</title>
+<meta name="claude:search" content="A short one-button browser game prototype. A small frog with a shield parries two themed bosses: a necromancer who sends dancing skeletons, big ghosts, huge zombies and then his own spells, and a projectile boss who sends wimpy arrows, cowboys, a machine gun and a battleship. There is a gear pick between the two bosses. A structure test for a game jam idea.">
+<!--
+  THROWAWAY PROTOTYPE. Not the game, not an engine choice, not art direction.
+
+  Question this file exists to answer: does a teammate's structure work? Instead of
+  one long escalation (sword up to the moon), the run is CLUSTERED into themed
+  bosses. Each boss escalates inside its own theme over four phases, then
+  there is a beat, then the next boss arrives:
+
+    Boss 1, a necromancer: dancing skeletons, big ghosts, huge zombies, then
+            he casts at you himself.
+    beat:   pick one piece of gear (this part is a teammate's idea: simple upgrades
+            that show on the character, and a skilled player can skip them).
+    Boss 2, a projectile boss: wimpy arrows, cowboys, a machine gun, a
+            battleship.
+
+  Each phase repeats one short named pattern three times, a little faster
+  each time. The idea is learnable patterns rather than
+  matching a song: you learn the pattern, then it tightens.
+
+  None of this is a team decision. Names, numbers, gear and look are all
+  placeholders.
+
+  Everything is one file with no outside art, fonts, sound or libraries, so
+  it can be opened from disk or hosted anywhere. Shapes are drawn in code and
+  sounds are synthesised, so there is nothing to license.
+
+  The file has two script blocks on purpose:
+    1. CORE: timing rules, phase scripts and gear. No drawing and no browser
+       APIs, so a Node test can run it at any frame rate.
+    2. SHELL: input, drawing, sound. It only shows what the core decided.
+-->
+<style>
+  html, body { margin: 0; background: #14161c; color: #d9dce3; font: 15px/1.4 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 10px; }
+  /* touch-action stops a phone from zooming or scrolling on a fast double tap,
+     which would otherwise eat parry presses. */
+  canvas { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; touch-action: manipulation; cursor: pointer; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  button, select { font: inherit; color: inherit; background: #262a35; border: 1px solid #3b4152; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+  button:hover { background: #303646; }
+  label { display: inline-flex; gap: 5px; align-items: center; }
+  .note { color: #8e95a6; font-size: 13px; margin-top: 10px; }
+  .sep { flex: 1; }
+  .grp { color: #8e95a6; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <p class="note" id="stats-notice" hidden>This prototype records anonymous gameplay stats</p>
+  <canvas id="c" width="960" height="540" aria-label="Game area. Press space, click or tap to parry."></canvas>
+  <div class="row">
+    <button id="restart" title="R">Restart run</button>
+    <span class="grp">Necromancer:</span>
+    <button data-stage="0">Skeletons</button>
+    <button data-stage="1">Ghosts</button>
+    <button data-stage="2">Zombies</button>
+    <button data-stage="3">Himself</button>
+    <button id="toGear">Gear pick</button>
+  </div>
+  <div class="row">
+    <span class="grp">Projectile boss:</span>
+    <button data-stage="4">Arrows</button>
+    <button data-stage="5">Cowboys</button>
+    <button data-stage="6">Machine gun</button>
+    <button data-stage="7">Battleship</button>
+    <span class="sep"></span>
+    <button id="mute" title="M">Sound: on</button>
+  </div>
+  <div class="row">
+    <label>Gear (for testing):
+      <select id="gearSel">
+        <option value="none">None</option>
+        <option value="helmet">Helmet</option>
+        <option value="shield">Big shield</option>
+        <option value="gloves">Quick gloves</option>
+      </select>
+    </label>
+    <label><input type="checkbox" id="ring" checked> Timing ring</label>
+    <label><input type="checkbox" id="shake" checked> Screen shake</label>
+    <label><input type="checkbox" id="auto"> Watch mode (parries for you)</label>
+  </div>
+  <p class="note">
+    One button: <b>Space</b>, click or tap. Press just before an attack lands. Each phase repeats one pattern three
+    times, faster each time. Run out of hearts and only that phase restarts; a boss's last attack must be parried.
+    Between the bosses, pick gear with a click, keys 1 to 4, or arrow keys and Space.
+    Throwaway test of the boss structure only: bosses, patterns, gear and numbers are placeholders for the team.
+  </p>
+</main>
+
+<script src="../telemetry/session.js"></script>
+<script>
+/* ==========================================================================
+ * CORE: timing rules, phase scripts and gear. No DOM, no canvas, no audio.
+ *
+ * The parry rule is the same one the sword, frog and moon prototypes use, so
+ * they can be compared fairly: a press protects the player for
+ * `parryActiveMs`; an attack is parried if a press happened at most that long
+ * BEFORE its impact, or at most `lateGraceMs` AFTER it.
+ *
+ * The run logic is the moon prototype's (scripted impact times, walked event
+ * by event so frame rate cannot change a result). What is new here:
+ *   - phases are grouped into bosses, and are BUILT from a short repeating
+ *     pattern plus a list of tempos instead of being typed out by hand;
+ *   - the run stops for a gear pick after a boss, and gear changes the
+ *     timing numbers for the rest of the run.
+ * ========================================================================== */
+(function () {
+  'use strict';
+
+  /**
+   * Tuning values. Times are milliseconds. None are team decisions; the
+   * parry numbers are copied from the earlier prototypes so the feel matches.
+   */
+  var CFG = {
+    // How long one press protects you. Main difficulty dial.
+    parryActiveMs: 160,
+    // A press this soon after impact still counts. Covers screen and keyboard
+    // delay. The hit is held back this long while we wait, so keep it small.
+    lateGraceMs: 40,
+    // After a whiffed press, further presses are ignored this long. This is
+    // what stops mashing from working.
+    parryCooldownMs: 350,
+    // A press this close to the exact impact is labelled PERFECT. Cosmetic.
+    perfectMs: 50,
+    // Hits allowed per phase. Refilled every phase, and a failure restarts
+    // only that phase, because the point of this test is for players to see
+    // the whole structure. What a miss should cost is a team poll.
+    hearts: 4
+  };
+
+  /**
+   * Gear offered in the beat between bosses. Each one changes exactly one
+   * number so players can feel what it does, and each one is drawn on the
+   * frog by the shell. They follow a teammate's idea: upgrades give
+   * breathing room, they do not replace timing. "none" is a real choice so
+   * the "a skilled player can win undergeared" claim can be tested.
+   *
+   * The numbers are guesses sized to be noticeable, not balanced.
+   */
+  var GEAR = {
+    none:   { name: 'Nothing',      blurb: 'Skill only.',                     effect: 'No change' },
+    helmet: { name: 'Helmet',       blurb: 'Take more hits per phase.',       effect: '+2 hearts', hearts: 2 },
+    shield: { name: 'Big shield',   blurb: 'A wider parry window.',           effect: 'Window 160 to 220 ms', parryActiveMs: 60 },
+    gloves: { name: 'Quick gloves', blurb: 'Recover faster after a bad press.', effect: 'Lockout 350 to 120 ms', parryCooldownMs: -230 }
+  };
+  var GEAR_ORDER = ['helmet', 'shield', 'gloves', 'none'];
+
+  /**
+   * Per attack kind:
+   *   windup:  how long before impact the attack becomes visible. A long
+   *            windup is a slow, readable attack; a short one is a snap.
+   *   hitstop: how long the whole game freezes on contact. The freeze is the
+   *            cheapest way to make an impact feel heavy, so it grows with
+   *            the size of the thing being parried. Machine gun rounds get
+   *            almost none, otherwise a burst would stutter.
+   */
+  var KINDS = {
+    skeleton: { windup: 1000, hitstop: 40 },
+    ghost:    { windup: 1700, hitstop: 70 },
+    zombie:   { windup: 2000, hitstop: 130 },
+    bolt:     { windup: 800,  hitstop: 50 },
+    curse:    { windup: 1700, hitstop: 80 },
+    skull:    { windup: 2800, hitstop: 260 },
+    arrow:    { windup: 1500, hitstop: 35 },
+    bullet:   { windup: 900,  hitstop: 45 },
+    mg:       { windup: 600,  hitstop: 25 },
+    shell:    { windup: 2200, hitstop: 140 },
+    ship:     { windup: 3600, hitstop: 320 }
+  };
+
+  // Impacts are never closer together than this. It has to stay above
+  // lateGraceMs (or a late press could belong to two attacks), and 250 ms is
+  // four presses a second, about the fastest a one-button pattern stays
+  // readable rather than becoming mashing.
+  var MIN_GAP = 250;
+
+  /**
+   * Builds a phase's attack list from a repeating pattern.
+   *
+   * @param {number} first   Impact time of the first attack (ms from phase
+   *        start). About 3.4 s, which leaves room for the title card.
+   * @param {Array} steps    The pattern: [gapBefore, kind, opts] per attack.
+   *        The first step's gap is ignored; `rest` separates repeats.
+   * @param {number} rest    Pause between repeats, before tempo scaling.
+   * @param {number[]} tempos  One entry per repeat. 1.2 means 20% faster:
+   *        every gap is divided by it. This is the "increased pacing".
+   * @param {Array} [tail]   Extra attacks after the repeats, same step shape,
+   *        not tempo-scaled. Used for a boss's finisher and for bursts.
+   * @returns {object[]} Attacks in impact order: {kind, at, windup, rep, ...opts}
+   */
+  function pattern(first, steps, rest, tempos, tail) {
+    var out = [], t = first, n = 0;
+    function add(step, rep) {
+      var a = { kind: step[1], at: Math.round(t), windup: KINDS[step[1]].windup, rep: rep, n: n++ };
+      var o = step[2] || {};
+      for (var key in o) a[key] = o[key];
+      out.push(a);
+    }
+    tempos.forEach(function (tempo, rep) {
+      steps.forEach(function (step, i) {
+        if (i > 0) t += Math.max(MIN_GAP, step[0] / tempo);
+        add(step, rep);
+      });
+      t += rest / tempo;
+    });
+    (tail || []).forEach(function (step) { t += step[0]; add(step, tempos.length); });
+    return out;
+  }
+
+  /** `count` machine gun rounds `gap` ms apart, after a pause of `lead`. */
+  function burst(lead, count, gap) {
+    var steps = [];
+    // The first round of a burst carries the long "spin-up" tell. The rest
+    // are too fast to read one by one; the player rides the rhythm.
+    for (var i = 0; i < count; i++) steps.push([i ? gap : lead, 'mg', i ? {} : { windup: 1300, spin: true, count: count }]);
+    return steps;
+  }
+
+  /*
+   * The eight phases. `boss` groups them; `gearAfter` stops the run for the
+   * gear pick once the phase is cleared. `name` is the escalation step in
+   * a teammate's words, `pattern` is what the player is meant to learn, and `line`
+   * is narrator text (a voiced narrator was suggested; text stands in for it).
+   *
+   * `finisher: true` means a miss fails the phase no matter how many hearts
+   * are left, so a boss can never be beaten with its big moment going wrong.
+   */
+  var STAGES = [
+    {
+      boss: 0, name: 'DANCING SKELETONS', pattern: 'step, step, cha-cha-cha',
+      line: 'The Necromancer opens with choreography.', endPad: 1600,
+      attacks: pattern(3400, [[0, 'skeleton'], [700, 'skeleton'], [700, 'skeleton'], [350, 'skeleton'], [350, 'skeleton']], 1100, [1, 1.15, 1.3])
+    },
+    {
+      boss: 0, name: 'BIG GHOSTS', pattern: 'slow, slow, boo-boo',
+      line: 'They fade out on the way in. Keep counting.', endPad: 1600,
+      attacks: pattern(3600, [[0, 'ghost'], [1500, 'ghost'], [1500, 'ghost'], [450, 'ghost']], 1500, [1, 1.12, 1.25])
+    },
+    {
+      boss: 0, name: 'HUGE ZOMBIES', pattern: 'stomp, stomp, left-right',
+      line: 'Bigger problem. Same shield.', endPad: 1800,
+      attacks: pattern(3800, [[0, 'zombie'], [1800, 'zombie'], [1800, 'zombie'], [520, 'zombie']], 1700, [1, 1.12, 1.25])
+    },
+    {
+      boss: 0, name: 'THE NECROMANCER HIMSELF', pattern: 'zap, zap-zap, curse',
+      line: 'Out of minions. He is doing it personally.', endPad: 3000, gearAfter: true,
+      attacks: pattern(3400, [[0, 'bolt'], [900, 'bolt'], [320, 'bolt'], [1300, 'curse']], 1100, [1, 1.12, 1.25],
+        [[1400, 'skull', { finisher: true }]])
+    },
+    {
+      boss: 1, name: 'WIMPY ARROWS', pattern: 'plink, plink, plink-plink',
+      line: 'The next guy starts small. Insultingly small.', endPad: 1600,
+      attacks: pattern(3400, [[0, 'arrow'], [900, 'arrow'], [900, 'arrow'], [420, 'arrow']], 1000, [1, 1.2, 1.4])
+    },
+    {
+      boss: 1, name: 'COWBOYS', pattern: 'draw, bang, bang-bang',
+      line: 'Watch the hands, not the bullets.', endPad: 1600,
+      attacks: pattern(3400, [[0, 'bullet', { from: 0 }], [1300, 'bullet', { from: 1 }], [1100, 'bullet', { from: 2 }], [300, 'bullet', { from: 2 }]], 1300, [1, 1.12, 1.25],
+        // "Fan the hammer": one cowboy empties the gun to close the phase.
+        [[600, 'bullet', { from: 1 }], [290, 'bullet', { from: 1 }], [290, 'bullet', { from: 1 }], [290, 'bullet', { from: 1 }], [290, 'bullet', { from: 1 }]])
+    },
+    {
+      boss: 1, name: 'A MACHINE GUN', pattern: 'bursts of 4, 6, 8, 8',
+      line: 'This feels like cheating. Parry it anyway.', endPad: 1800,
+      // No repeats here: the escalation is longer and faster bursts.
+      attacks: pattern(3400, [], 0, [], burst(0, 4, 300).concat(burst(1500, 6, 280), burst(1500, 8, 265), burst(1500, 8, 250)))
+    },
+    {
+      boss: 1, name: 'A BATTLESHIP', pattern: 'boom, boom, broadside',
+      line: 'There was no water here a minute ago.', endPad: 3200,
+      attacks: pattern(4200, [[0, 'shell'], [1800, 'shell'], [1600, 'shell'], [420, 'shell'], [420, 'shell']], 1800, [1, 1.2],
+        [[2200, 'ship', { finisher: true }]])
+    }
+  ];
+
+  var BOSSES = [
+    { name: 'THE NECROMANCER', note: 'Boss 1' },
+    // This one has no name yet, so the placeholder says so on screen.
+    { name: 'THE PROJECTILE GUY', note: 'Boss 2 (name pending)' }
+  ];
+
+  /**
+   * Creates one run through the phases.
+   *
+   * @param {object} cfg  Base tuning values, same shape as CFG. Gear is
+   *        applied on top of these; cfg itself is never modified.
+   * @param {object} [opts]
+   * @param {function(string, object)} [opts.onEvent]  Called with 'stage',
+   *        'windup', 'parryStart', 'locked', 'parried', 'hit', 'failed',
+   *        'gearOffer', 'gearChosen', 'won'. The shell uses these for sound,
+   *        effects and the stats hook. The core never depends on them.
+   * @returns {{state: object, startStage: function, update: function,
+   *            press: function, chooseGear: function, setGear: function}}
+   */
+  function createRun(cfg, opts) {
+    opts = opts || {};
+    var emit = opts.onEvent || function () {};
+
+    // All mutable state lives here so the shell can read it for drawing.
+    var s = {
+      t: 0,               // phase clock in ms; frozen during hit-stop
+      mode: 'title',      // 'title' | 'playing' | 'failed' | 'gear' | 'won'
+      stage: 0,
+      gear: 'none',
+      eff: null,          // cfg with the current gear applied; see applyGear
+      hearts: cfg.hearts,
+      maxHearts: cfg.hearts,
+      attacks: [],        // copies of the phase script plus outcome fields
+      next: 0,            // index of the first attack not yet resolved
+      windups: [],        // same attacks, sorted by when their windup starts
+      nextWindup: 0,
+      endAt: 0,           // phase clock time at which the phase is over
+      hitStopLeft: 0,     // real ms of freeze still to serve
+      pressAt: -Infinity, // phase time of the last accepted press
+      lockedUntil: -Infinity,
+      runMs: 0,           // real time spent playing, for the end screen
+      stats: { parries: 0, perfects: 0, hits: 0, retries: 0 }
+    };
+
+    /**
+     * Recomputes the effective tuning values for the current gear. Every
+     * timing check reads `s.eff`, never `cfg`, so there is exactly one place
+     * where gear can change the rules.
+     */
+    function applyGear() {
+      var g = GEAR[s.gear] || GEAR.none;
+      s.eff = {
+        parryActiveMs: cfg.parryActiveMs + (g.parryActiveMs || 0),
+        lateGraceMs: cfg.lateGraceMs,
+        parryCooldownMs: cfg.parryCooldownMs + (g.parryCooldownMs || 0),
+        perfectMs: cfg.perfectMs
+      };
+      s.maxHearts = cfg.hearts + (g.hearts || 0);
+    }
+    applyGear();
+
+    /**
+     * Begins phase `i` from its start with full hearts.
+     * @param {number} i        Index into STAGES.
+     * @param {boolean} [fresh] true resets the run totals (new run or a jump).
+     */
+    function startStage(i, fresh) {
+      var def = STAGES[i];
+      s.stage = i; s.t = 0; s.mode = 'playing';
+      s.hearts = s.maxHearts;
+      s.hitStopLeft = 0;
+      s.pressAt = -Infinity; s.lockedUntil = -Infinity;
+      // Copy the script so outcomes written onto attacks never leak into the
+      // next attempt at the same phase.
+      s.attacks = def.attacks.map(function (a, n) {
+        var c = {}; for (var key in a) c[key] = a[key];
+        c.index = n; c.start = a.at - a.windup;
+        c.outcome = null;   // 'parried' | 'hit'
+        c.doneAt = 0;       // phase time it was resolved
+        c.graced = false;   // true once impact passed and we wait out the grace
+        return c;
+      });
+      s.next = 0;
+      // Windups do not start in impact order (a slow curse is cast before the
+      // fast bolts that land ahead of it), so they get their own sorted list.
+      s.windups = s.attacks.slice().sort(function (a, b) { return a.start - b.start; });
+      s.nextWindup = 0;
+      s.endAt = def.attacks[def.attacks.length - 1].at + def.endPad;
+      if (fresh) { s.runMs = 0; s.stats = { parries: 0, perfects: 0, hits: 0, retries: 0 }; }
+      emit('stage', { index: i, fresh: Boolean(fresh) });
+    }
+
+    /** Sets gear without advancing the run. The shell's test dropdown uses it. */
+    function setGear(id) {
+      s.gear = GEAR[id] ? id : 'none';
+      applyGear();
+    }
+
+    /**
+     * Answers the gear pick and starts the next boss. Ignored unless the run
+     * is actually waiting for a pick, so a stray call cannot skip a phase.
+     * @returns {boolean} true if the pick was accepted.
+     */
+    function chooseGear(id) {
+      if (s.mode !== 'gear' || !GEAR[id]) return false;
+      setGear(id);
+      emit('gearChosen', { gear: id });
+      startStage(s.stage + 1, false);
+      return true;
+    }
+
+    /** The one rule that decides a parry. See the header comment. */
+    function covers(a) {
+      return s.pressAt >= a.at - s.eff.parryActiveMs && s.pressAt <= a.at + s.eff.lateGraceMs;
+    }
+
+    function resolveParry(a) {
+      var offset = s.pressAt - a.at; // negative = pressed before impact
+      a.outcome = 'parried'; a.doneAt = s.t;
+      s.next += 1;
+      s.hitStopLeft = KINDS[a.kind].hitstop;
+      // The press is used up, so it cannot also cover the next attack, and
+      // the cooldown is cleared: a correct parry must never lock the player
+      // out of the next hit of a pattern.
+      s.pressAt = -Infinity;
+      s.lockedUntil = s.t;
+      s.stats.parries += 1;
+      var perfect = Math.abs(offset) <= s.eff.perfectMs;
+      if (perfect) s.stats.perfects += 1;
+      emit('parried', { attack: a, offset: offset, perfect: perfect });
+    }
+
+    function resolveHit(a) {
+      // "early" tells the player why they were hit: they pressed during this
+      // attack but the window had closed before it landed.
+      var early = s.pressAt >= a.start && s.pressAt < a.at - s.eff.parryActiveMs;
+      a.outcome = 'hit'; a.doneAt = s.t;
+      s.next += 1;
+      s.hitStopLeft = Math.round(KINDS[a.kind].hitstop * 0.6);
+      s.hearts -= a.finisher ? s.hearts : 1;
+      s.stats.hits += 1;
+      emit('hit', { attack: a, early: early });
+      if (s.hearts <= 0) { s.mode = 'failed'; emit('failed', { attack: a }); }
+    }
+
+    /**
+     * Advances the run by `dt` real milliseconds.
+     *
+     * Rather than adding dt and checking what happened, this walks from one
+     * scheduled moment to the next (a windup starting, an impact, the end of
+     * a grace period, the end of the phase) and sets the clock to exactly
+     * that moment before acting. A 20 fps laptop and a 240 fps monitor
+     * therefore judge the same press the same way.
+     */
+    function update(dt) {
+      if (s.mode === 'title' || !(dt > 0)) return;
+      if (s.mode === 'playing') s.runMs += dt;
+
+      // Serve any freeze first. Hit-stop is real time during which the phase
+      // clock does not move.
+      if (s.hitStopLeft > 0) {
+        var served = Math.min(dt, s.hitStopLeft);
+        s.hitStopLeft -= served; dt -= served;
+        if (dt <= 0) return;
+      }
+
+      var target = s.t + dt;
+      while (s.mode === 'playing') {
+        var a = s.attacks[s.next];
+        var w = s.windups[s.nextWindup];
+        var tImpact = a ? (a.graced ? a.at + s.eff.lateGraceMs : a.at) : s.endAt;
+        var tWindup = w ? w.start : Infinity;
+
+        if (tWindup <= tImpact && tWindup <= target) {
+          // Only tells the shell to play a cue. Nothing is decided here.
+          s.t = Math.max(s.t, tWindup);
+          s.nextWindup += 1;
+          emit('windup', { attack: w });
+          continue;
+        }
+        if (tImpact > target) break;
+        s.t = tImpact;
+
+        if (!a) {
+          // Phase complete.
+          if (s.stage + 1 >= STAGES.length) { s.mode = 'won'; emit('won', {}); break; }
+          if (STAGES[s.stage].gearAfter) {
+            // The beat between bosses. The run waits here, for as long as the
+            // player likes, until chooseGear() is called.
+            s.mode = 'gear'; emit('gearOffer', {}); break;
+          }
+          var left = target - s.t;
+          startStage(s.stage + 1, false);
+          target = left; // the new phase's clock starts at 0
+          continue;
+        }
+        if (!a.graced) {
+          if (covers(a)) resolveParry(a);
+          else if (s.eff.lateGraceMs > 0) a.graced = true;
+          else resolveHit(a);
+        } else {
+          // press() resolves a good late press the moment it arrives, so
+          // getting here normally means a hit. Checked again because a press
+          // can be stamped slightly ahead of the clock (see press()).
+          if (covers(a)) resolveParry(a); else resolveHit(a);
+        }
+
+        // If that moment started a freeze, the rest of this frame is spent
+        // frozen instead of moving the clock.
+        if (s.hitStopLeft > 0) {
+          var rest = target - s.t;
+          var used = Math.min(rest, s.hitStopLeft);
+          s.hitStopLeft -= used;
+          target = s.t + (rest - used);
+        }
+      }
+      // After a failure, during the gear pick and after the win the clock
+      // keeps running so animations can finish; nothing more is scheduled.
+      if (target > s.t) s.t = target;
+    }
+
+    /**
+     * Registers one parry press. Call once per key-down or tap; the shell
+     * ignores key repeat, which is what makes holding the button useless.
+     *
+     * @param {number} [offsetMs=0] How long after the last update() the press
+     *        really happened. Frames are 7 to 33 ms apart; without this a
+     *        press would be rounded back to the previous frame and timing
+     *        would feel different on slow machines.
+     * @returns {boolean} true if the press started a parry, false if ignored.
+     */
+    function press(offsetMs) {
+      if (s.mode !== 'playing') return false;
+      // During hit-stop the clock is frozen, so there is nothing to add.
+      var when = s.t + (s.hitStopLeft > 0 ? 0 : Math.max(0, offsetMs || 0));
+      if (when < s.lockedUntil) {
+        // Ignoring the press, rather than restarting the window, is the
+        // anti-mash rule.
+        emit('locked', {});
+        return false;
+      }
+      s.pressAt = when;
+      s.lockedUntil = when + s.eff.parryActiveMs + s.eff.parryCooldownMs;
+      var a = s.attacks[s.next];
+      var previous = s.attacks[s.next - 1];
+      // Use the same clock as the judge. A press just after a missed attack
+      // can belong to that impact even if the next attack has begun winding up.
+      var offset = a && when >= a.start ? when - a.at : null;
+      var late = previous?.outcome === 'hit' ? when - previous.at : null;
+      if (late !== null && late <= 400 && (offset === null || late < Math.abs(offset))) offset = late;
+      emit('parryStart', { offset: offset });
+      if (a && a.graced && covers(a)) resolveParry(a);
+      return true;
+    }
+
+    return { state: s, startStage: startStage, update: update, press: press, chooseGear: chooseGear, setGear: setGear };
+  }
+
+  // globalThis so the same block runs in a browser and under Node for tests.
+  globalThis.BossParry = { CFG: CFG, GEAR: GEAR, GEAR_ORDER: GEAR_ORDER, KINDS: KINDS, STAGES: STAGES, BOSSES: BOSSES, MIN_GAP: MIN_GAP, createRun: createRun };
+})();
+</script>
+
+<script>
+/* ==========================================================================
+ * SHELL: input, drawing, sound. Nothing here decides a parry.
+ *
+ * Every attack, whatever it looks like, is one thing travelling to the
+ * frog's shield and arriving at its impact time. `place()` says where an
+ * attack is and `SPRITES` says what it looks like. That keeps eleven attack
+ * kinds cheap to draw, which matters for a throwaway: the structure is what
+ * is being tested, not the animation.
+ *
+ * Escalation inside a boss is shown by size, hit-stop, shake and sound, all
+ * driven by one "power" number per kind.
+ * ========================================================================== */
+(function () {
+  'use strict';
+  var BP = window.BossParry, CFG = BP.CFG, STAGES = BP.STAGES, GEAR = BP.GEAR, GEAR_ORDER = BP.GEAR_ORDER, BOSSES = BP.BOSSES;
+  var canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+  var W = 960, H = 540; // logical size; the backing store is scaled for sharp text
+
+  // Layout. GY is the ground line. The frog is drawn 1.4x so the shield and
+  // any gear on it are easy to see; T is the centre of the raised shield,
+  // the point every attack travels to.
+  var GY = 440, FX = 160, FS = 1.4;
+  var T = { x: FX + 34 * FS, y: GY - 42 * FS };
+  // Where each boss stands, and the tip of the necromancer's staff.
+  var NECRO = { x: 850, y: GY }, STAFF = { x: 792, y: GY - 196 };
+  var GUY = { x: 900, y: GY };
+  var COWBOYS = [620, 705, 790];
+  var GUN = { x: 770, y: GY - 34 };
+  var SHIP = { x: 800, y: GY - 12 };
+
+  // Effect size per attack kind. 1 = one sword swing in the first prototype.
+  // Drives sparks, flash, shake and how low the sounds go.
+  var POWER = { skeleton: 0.8, ghost: 1.4, zombie: 2.6, bolt: 1, curse: 1.5, skull: 4.5, arrow: 0.6, bullet: 1, mg: 0.7, shell: 3, ship: 6 };
+
+  // Sky top, sky bottom and ground colour per boss: a graveyard at night,
+  // then a dusty sunset. Blended as the run moves from one boss to the next.
+  var SKIES = [
+    [[22, 16, 48], [78, 44, 96], [44, 58, 54]],
+    [[78, 118, 196], [250, 190, 122], [186, 148, 96]]
+  ];
+
+  var opt = { ring: true, shake: true, auto: false, muted: false };
+  var run = BP.createRun(CFG, { onEvent: onEvent });
+  var s = run.state;
+
+  var skyPos = 0;               // 0 = boss 1's scene, 1 = boss 2's
+  var fx = { sparks: [], rings: [], popups: [], flash: 0, shake: 0, hurt: 0 };
+  var narrator = { text: '', life: 0 };
+  var failedAt = 0, wonAt = 0, gearAt = 0;  // real timestamps, so a stray press cannot skip a screen
+  var pressWasWatch = false;   // The mode at input time can differ from the mode at impact.
+  var gearCursor = 0;           // highlighted card on the gear screen
+  var lastFrame = performance.now();
+
+  /* ---------------------------- stats hook ------------------------------ */
+  /**
+   * The one place gameplay events leave the page's own logic, using the same
+   * two channels as the swarm prototype so the hosted recorder can subscribe.
+   * Each dispatch carries the active phase and gear, even after a phase jump.
+   *
+   *   window.addEventListener('parry-prototype-event', function (e) { e.detail ... });
+   *   window.parryPrototypeTrack = function (detail) { ... };
+   *
+   * detail = { prototype: 'boss-parry', name, boss, phase, gear, watch, t, data }
+   *   name: 'start' | 'phase' | 'press' | 'parry' | 'hit' | 'failed' | 'gear' | 'won'
+   *   watch: true during autoplay or for a parry started by autoplay.
+   */
+  function reportEvent(name, data, autoplayPress) {
+    var detail = { prototype: 'boss-parry', name: name, boss: STAGES[s.stage].boss, phase: s.stage, gear: s.gear, watch: opt.auto || Boolean(autoplayPress), t: Math.round(s.t), data: data || {} };
+    // A listener's mistake must never be able to break the game loop.
+    try { window.dispatchEvent(new CustomEvent('parry-prototype-event', { detail: detail })); } catch (e) { /* ignore */ }
+    try { if (typeof window.parryPrototypeTrack === 'function') window.parryPrototypeTrack(detail); } catch (e) { /* ignore */ }
+  }
+
+  var telemetry = window.createParryTelemetry?.('boss-parry', '1.0.0', function () {
+    return {
+      showTimingRing: opt.ring, shakeEnabled: opt.shake, muted: opt.muted,
+      parryActiveMs: s.eff.parryActiveMs, lateGraceMs: s.eff.lateGraceMs,
+      parryCooldownMs: s.eff.parryCooldownMs, perfectMs: s.eff.perfectMs, playerHealth: s.maxHearts
+    };
+  });
+  var recording = false, recordedPress = false;
+
+  // Pausing for Watch mode closes the manual segment before the autoplay
+  // clock advances. The next manual segment has its own attempts and time.
+  function finishRecording(completed) {
+    if (!recording) return;
+    recording = recordedPress = false;
+    try { telemetry.finish(completed); } catch (e) { /* Gameplay can continue. */ }
+  }
+
+  if (telemetry) {
+    document.getElementById('stats-notice').hidden = false;
+    window.addEventListener('parry-prototype-event', function (event) {
+      var detail = event.detail;
+      if (detail?.prototype !== 'boss-parry' || detail.watch !== false) return;
+      try {
+        if (detail.name === 'start') {
+          telemetry.start();
+          recording = true;
+          recordedPress = false;
+        }
+        if (!recording) return;
+        if (detail.name === 'press') {
+          telemetry.event('parryStart', { offset: detail.data.offset });
+          recordedPress = true;
+          return;
+        }
+        if (detail.name === 'parry') {
+          // An input from before the current manual segment cannot earn a
+          // parry in this session, even if its impact arrives after a toggle.
+          if (!recordedPress) return;
+          telemetry.event('parried', { offset: detail.data.offset });
+          recordedPress = false;
+        } else if (detail.name === 'hit') telemetry.event('hit');
+        else if (detail.name === 'gear' || detail.name === 'phase') telemetry.event('settings');
+        telemetry.event('boss', detail);
+        if (detail.name === 'won') finishRecording(true);
+      } catch (e) { /* Recording cannot interrupt play. */ }
+    });
+  }
+
+  /* ---------------------------- sound ---------------------------------- */
+  // Synthesised beeps only, so there is no audio to license or credit.
+  var actx = null, master = null;
+  function ensureAudio() {
+    // Browsers only allow audio after a user gesture, so this is called from
+    // the first key or tap rather than at load.
+    if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    actx = new AC(); master = actx.createGain();
+    master.gain.value = opt.muted ? 0 : 0.5; master.connect(actx.destination);
+  }
+  /** One tone sliding from f0 to f1 Hz over `dur` seconds. */
+  function tone(type, f0, f1, dur, gain, delay) {
+    if (!actx) return;
+    var t0 = actx.currentTime + (delay || 0);
+    var o = actx.createOscillator(), g = actx.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, t0);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(gain, t0 + Math.min(0.02, dur / 4));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(master); o.start(t0); o.stop(t0 + dur + 0.05);
+  }
+  var sfx = {
+    // The parry "ting" stays the same small sound every time while a boom
+    // underneath grows with the attack. Tiny shield, huge consequence.
+    parry: function (p, perfect) {
+      tone('square', 1900, 1500, 0.16, 0.12); tone('triangle', 2900, 2500, 0.28, 0.12);
+      if (perfect) tone('sine', 3900, 3900, 0.4, 0.09, 0.03);
+      if (p > 1.2) { tone('sine', 220 / p + 40, 30, 0.25 + p * 0.12, 0.5); tone('sawtooth', 160 / p + 30, 25, 0.2 + p * 0.1, 0.2); }
+    },
+    hit: function (p) { tone('sine', 170 / Math.sqrt(p), 40, 0.25 + p * 0.06, 0.5); tone('sawtooth', 95, 40, 0.16, 0.18); },
+    whiff: function () { tone('sine', 500, 300, 0.06, 0.07); },
+    locked: function () { tone('square', 140, 120, 0.04, 0.04); },
+    // Each kind gets its own cue at the start of its windup. Sound is a
+    // second way to learn a pattern, and the only way for ghosts and bullets,
+    // which are partly hidden on purpose.
+    windup: function (a) {
+      var d = a.windup / 1000, k = a.kind;
+      if (k === 'skeleton') tone('square', 620, 880, 0.05, 0.06);
+      else if (k === 'ghost') tone('sine', 300, 520, 0.5, 0.1);
+      else if (k === 'zombie') tone('sawtooth', 70, 110, d * 0.8, 0.12);
+      else if (k === 'bolt') tone('triangle', 900, 1300, 0.09, 0.09);
+      else if (k === 'curse') tone('sine', 240, 180, d, 0.1);
+      else if (k === 'skull') { tone('sawtooth', 50, 160, d, 0.2); tone('sine', 80, 320, d, 0.15); }
+      else if (k === 'arrow') tone('triangle', 520, 640, 0.07, 0.06);
+      else if (k === 'bullet') { tone('square', 1200, 1200, 0.04, 0.07); tone('sawtooth', 300, 80, 0.12, 0.3, (a.windup - 150) / 1000); }
+      else if (k === 'mg') { if (a.spin) tone('sawtooth', 90, 420, d * 0.75, 0.1); tone('square', 210, 90, 0.05, 0.16, (a.windup - 450) / 1000); }
+      else if (k === 'shell') { tone('sine', 110, 40, 0.5, 0.45); tone('sine', 900, 300, d * 0.8, 0.04, d * 0.2); }
+      else if (k === 'ship') { tone('sawtooth', 36, 130, d, 0.24); tone('sine', 60, 260, d, 0.18); }
+    },
+    stage: function () { tone('triangle', 392, 392, 0.12, 0.12); tone('triangle', 523, 523, 0.2, 0.12, 0.12); },
+    gear: function () { [659, 784, 988].forEach(function (f, i) { tone('triangle', f, f, 0.16, 0.14, i * 0.08); }); },
+    failed: function () { [330, 262, 196].forEach(function (f, i) { tone('triangle', f, f, 0.3, 0.16, 0.3 + i * 0.16); }); },
+    won: function () { [523, 659, 784, 1047, 1319].forEach(function (f, i) { tone('triangle', f, f, 0.3, 0.16, 0.4 + i * 0.12); }); }
+  };
+
+  /* ---------------------------- helpers -------------------------------- */
+  function lerp(a, b, k) { return a + (b - a) * k; }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function easeOut(q) { q = clamp01(q); return 1 - (1 - q) * (1 - q); }
+  function rgb(c) { return 'rgb(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ')'; }
+  function mix(a, b, k) { return [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)]; }
+  function ofKind(kind) { return s.attacks.filter(function (a) { return a.kind === kind; }); }
+  function stageDone() { return s.next >= s.attacks.length; }
+  function lastAt() { return s.attacks.length ? s.attacks[s.attacks.length - 1].doneAt : 0; }
+  function bossNow() { return STAGES[s.stage].boss; }
+  /** True while any attack of this kind is winding up. Used to pose bosses. */
+  function casting(kind) { return s.attacks.some(function (a) { return a.kind === kind && !a.outcome && s.t >= a.start; }); }
+  function say(line) { narrator.text = line; narrator.life = 1; }
+
+  /* ---------------------------- events --------------------------------- */
+  function burst(x, y, n, speed, color) {
+    for (var i = 0; i < n; i++) {
+      var ang = Math.random() * Math.PI * 2, v = speed * (0.3 + Math.random() * 0.7);
+      fx.sparks.push({ x: x, y: y, vx: Math.cos(ang) * v, vy: Math.sin(ang) * v - speed * 0.2, life: 1, color: color });
+    }
+  }
+  function popup(text, color, size) {
+    // Cap the list: a machine gun burst would otherwise stack eight labels.
+    if (fx.popups.length > 2) fx.popups.shift();
+    fx.popups.push({ text: text, color: color, size: size || 26, life: 1 });
+  }
+
+  function onEvent(name, d) {
+    var p = d.attack ? POWER[d.attack.kind] : 1;
+    if (name === 'stage') {
+      fx.popups.length = 0; sfx.stage();
+      say(STAGES[d.index].line);
+      // 'start' marks a new run for whoever is counting; 'phase' marks every
+      // phase including retries, so drop-off per phase can be measured.
+      if (d.fresh) reportEvent('start', {});
+      reportEvent('phase', { name: STAGES[d.index].name, retries: s.stats.retries });
+    } else if (name === 'windup') {
+      sfx.windup(d.attack);
+    } else if (name === 'parryStart') {
+      pressWasWatch = opt.auto;
+      reportEvent('press', { offset: d.offset });
+      sfx.whiff();
+    } else if (name === 'locked') {
+      sfx.locked();
+    } else if (name === 'parried') {
+      sfx.parry(p, d.perfect);
+      burst(T.x, T.y, Math.round(8 + p * 12), 220 + p * 150, '#ffe9a3');
+      // Several rings for the big ones: one ring reads as "a hit", a stack
+      // of them reads as a shockwave.
+      for (var i = 0; i < Math.ceil(p); i++) fx.rings.push({ x: T.x, y: T.y, r: 10 + i * 14, vr: 500 + p * 260 + i * 120, life: 1, w: 2 + p });
+      fx.flash = Math.max(fx.flash, Math.min(0.9, 0.1 * p));
+      fx.shake = Math.max(fx.shake, 2 + p * 5);
+      popup(d.perfect ? 'PERFECT!' : 'PARRY!', d.perfect ? '#fff3b0' : '#ffffff', 20 + p * 8);
+      reportEvent('parry', { kind: d.attack.kind, offset: Math.round(d.offset), perfect: d.perfect }, pressWasWatch);
+      if (d.attack.finisher) say(bossNow() === 0 ? 'Returned to sender.' : 'You parried a boat. That is a sentence now.');
+    } else if (name === 'hit') {
+      sfx.hit(p);
+      burst(T.x - 20, T.y + 10, 12, 200, '#ff7a6b');
+      fx.hurt = 1; fx.shake = Math.max(fx.shake, 4 + p * 3);
+      popup(d.early ? 'TOO EARLY' : 'OUCH', '#ff8f80', 24);
+      reportEvent('hit', { kind: d.attack.kind, early: d.early, index: d.attack.index });
+    } else if (name === 'failed') {
+      failedAt = performance.now(); sfx.failed();
+      reportEvent('failed', { kind: d.attack.kind, index: d.attack.index });
+    } else if (name === 'gearOffer') {
+      gearAt = performance.now(); gearCursor = 0; sfx.gear();
+      say('A beat. Breathe. Take something for the road.');
+    } else if (name === 'gearChosen') {
+      document.getElementById('gearSel').value = d.gear;
+      reportEvent('gear', { gear: d.gear });
+    } else if (name === 'won') {
+      wonAt = performance.now(); sfx.won();
+      say('Two bosses down. The moon is still up there.');
+      reportEvent('won', { runMs: Math.round(s.runMs), parries: s.stats.parries, perfects: s.stats.perfects, hits: s.stats.hits, retries: s.stats.retries });
+    }
+  }
+
+  /* ---------------------------- input ---------------------------------- */
+  /** Picks the highlighted gear card, once the screen has been up a moment. */
+  function pickGear(id) {
+    // The delay stops a press aimed at the boss's last attack from choosing
+    // gear before the player has seen the cards.
+    if (s.mode !== 'gear' || performance.now() - gearAt < 700) return;
+    if (run.chooseGear(id)) { sfx.gear(); say(id === 'none' ? 'Nothing? Bold. Noted.' : GEAR[id].name + '. It suits you.'); }
+  }
+  /** The one button. Starts, parries, retries or restarts depending on mode. */
+  function action() {
+    ensureAudio();
+    var now = performance.now();
+    if (s.mode === 'title') startRun(0);
+    else if (s.mode === 'playing') run.press(now - lastFrame);
+    else if (s.mode === 'gear') pickGear(GEAR_ORDER[gearCursor]);
+    // The short delays stop a press aimed at the attack that just landed
+    // from instantly dismissing the screen that explains what happened.
+    else if (s.mode === 'failed' && now - failedAt > 700) { s.stats.retries += 1; run.startStage(s.stage, false); }
+    else if (s.mode === 'won' && now - wonAt > 2500) startRun(0);
+  }
+  /** Starts at phase `i` with fresh totals. A full restart also drops gear. */
+  function startRun(i) {
+    finishRecording(true);
+    ensureAudio();
+    if (i === 0) { run.setGear('none'); document.getElementById('gearSel').value = 'none'; }
+    run.startStage(i, true);
+    skyPos = STAGES[i].boss; // jumping is a test tool, so skip the sky blend
+  }
+  /** Test tool: shows the gear pick as if boss 1 had just been beaten. */
+  function jumpToGear() {
+    finishRecording(true);
+    ensureAudio();
+    run.startStage(3, true);
+    // Mark every attack as parried and move the clock to the end of the
+    // phase; the core then offers gear on its own, through the normal path.
+    s.attacks.forEach(function (a) { a.outcome = 'parried'; a.doneAt = a.at; });
+    s.next = s.attacks.length; s.nextWindup = s.windups.length; s.t = s.endAt - 1;
+  }
+  function setMuted(m) {
+    opt.muted = m; if (master) master.gain.value = m ? 0 : 0.5;
+    document.getElementById('mute').textContent = 'Sound: ' + (m ? 'off' : 'on');
+  }
+  window.addEventListener('keydown', function (e) {
+    if (e.repeat) return; // holding the key must not parry again
+    if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); action(); }
+    else if (e.key === 'r' || e.key === 'R') startRun(0);
+    else if (e.key === 'm' || e.key === 'M') setMuted(!opt.muted);
+    else if (s.mode === 'gear') {
+      // Number keys and arrows only mean something on the gear screen, so
+      // they cannot be hit by accident mid-fight.
+      if (e.key >= '1' && e.key <= '4') pickGear(GEAR_ORDER[Number(e.key) - 1]);
+      else if (e.key === 'ArrowRight') { e.preventDefault(); gearCursor = (gearCursor + 1) % 4; }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); gearCursor = (gearCursor + 3) % 4; }
+    }
+  });
+  canvas.addEventListener('pointerdown', function (e) {
+    e.preventDefault();
+    if (s.mode === 'gear') {
+      // Convert the pointer to the 960 x 540 drawing space and see which
+      // card, if any, it landed on. A tap between cards does nothing.
+      var r = canvas.getBoundingClientRect();
+      var x = (e.clientX - r.left) / r.width * W, y = (e.clientY - r.top) / r.height * H;
+      ensureAudio();
+      for (var i = 0; i < 4; i++) {
+        var c = cardRect(i);
+        if (x >= c.x && x <= c.x + c.w && y >= c.y && y <= c.y + c.h) { gearCursor = i; pickGear(GEAR_ORDER[i]); }
+      }
+      return;
+    }
+    action();
+  });
+  // blur() after each click so Space goes back to parrying instead of
+  // pressing the focused button again.
+  document.getElementById('restart').addEventListener('click', function (e) { startRun(0); e.currentTarget.blur(); });
+  document.getElementById('toGear').addEventListener('click', function (e) { jumpToGear(); e.currentTarget.blur(); });
+  document.getElementById('mute').addEventListener('click', function (e) { setMuted(!opt.muted); e.currentTarget.blur(); });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-stage]'), function (b) {
+    b.addEventListener('click', function () { startRun(Number(b.dataset.stage)); b.blur(); });
+  });
+  document.getElementById('gearSel').addEventListener('change', function (e) {
+    // Changing gear mid-phase would change the rules under the player's
+    // hands, so the current phase restarts with the new gear.
+    run.setGear(e.target.value);
+    reportEvent('gear', { gear: s.gear });
+    if (s.mode === 'playing' || s.mode === 'failed') run.startStage(s.stage, false);
+    e.target.blur();
+  });
+  ['ring', 'shake', 'auto'].forEach(function (id) {
+    var el = document.getElementById(id);
+    el.addEventListener('change', function () {
+      if (id === 'auto' && el.checked) finishRecording(false);
+      opt[id] = el.checked;
+      if (id === 'auto' && !opt.auto && (s.mode === 'playing' || s.mode === 'gear' || s.mode === 'failed')) {
+        reportEvent('start', {});
+      }
+      el.blur();
+    });
+  });
+
+  /* ---------------------------- drawing -------------------------------- */
+  function fitCanvas() {
+    // Match the backing store to the displayed size so shapes and text stay
+    // sharp on high-density screens; all drawing still uses 960 x 540.
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = W * dpr; canvas.height = H * dpr;
+  }
+  window.addEventListener('resize', fitCanvas); fitCanvas();
+  function space(sx, sy) { var k = canvas.width / W; ctx.setTransform(k, 0, 0, k, (sx || 0) * k, (sy || 0) * k); }
+  function circle(x, y, r) { ctx.beginPath(); ctx.arc(x, y, Math.max(0, r), 0, Math.PI * 2); }
+  function oval(x, y, rx, ry) { ctx.beginPath(); ctx.ellipse(x, y, Math.max(0, rx), Math.max(0, ry), 0, 0, Math.PI * 2); }
+  function rrect(x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function limb(x0, y0, x1, y1, width, color) {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+  }
+  function text(str, x, y, size, color, align, style) {
+    ctx.font = (style || '700') + ' ' + size + 'px system-ui, sans-serif'; ctx.textAlign = align || 'center';
+    ctx.lineWidth = Math.max(3, size / 7); ctx.strokeStyle = 'rgba(10,12,20,0.85)'; ctx.lineJoin = 'round';
+    ctx.strokeText(str, x, y); ctx.fillStyle = color; ctx.fillText(str, x, y);
+  }
+
+  // Fixed star and tombstone positions so they do not flicker between frames.
+  var STARS = []; for (var i = 0; i < 60; i++) STARS.push([(i * 137.5) % W, (i * 71.3) % 330, 0.6 + (i % 3) * 0.5]);
+  var TOMBS = [[330, 26], [420, 34], [520, 22], [600, 30], [700, 38]];
+
+  function drawScene(sx, sy) {
+    space();
+    var k = clamp01(skyPos);
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, rgb(mix(SKIES[0][0], SKIES[1][0], k))); g.addColorStop(0.8, rgb(mix(SKIES[0][1], SKIES[1][1], k)));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    // The moon sits quietly in both scenes. It is the promise of where the
+    // escalation ends, and a nod to the moon prototype.
+    ctx.globalAlpha = 0.9 - 0.5 * k; ctx.fillStyle = '#e9e6d8'; circle(120, 86, 30); ctx.fill();
+    ctx.fillStyle = '#c9c5b4'; circle(110, 78, 7); ctx.fill(); circle(130, 94, 9); ctx.fill();
+    ctx.fillStyle = '#fff';
+    STARS.forEach(function (st) { ctx.globalAlpha = (1 - k) * (0.4 + 0.3 * st[2]); ctx.fillRect(st[0], st[1], st[2], st[2]); });
+    ctx.globalAlpha = 1;
+
+    space(sx, sy);
+    var c = mix(SKIES[0][2], SKIES[1][2], k);
+    // Graveyard props fade out as the scene changes to boss 2's.
+    ctx.globalAlpha = 1 - k; ctx.fillStyle = '#3a3550';
+    TOMBS.forEach(function (tb) { rrect(tb[0], GY - tb[1], 22, tb[1] + 4, 9); ctx.fill(); });
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = rgb(c); ctx.fillRect(-40, GY, W + 80, H - GY + 40);
+    ctx.fillStyle = rgb(mix(c, [0, 0, 0], 0.25)); ctx.fillRect(-40, GY, W + 80, 4);
+    // The sea arrives with the battleship, out of nowhere. That is the joke
+    // the narrator line points at.
+    if (s.stage === 7 && s.mode !== 'title') {
+      ctx.globalAlpha = clamp01(s.t / 1200);
+      ctx.fillStyle = '#2f6f9f'; ctx.fillRect(560, GY - 10, W, H);
+      ctx.fillStyle = '#7fb6d8';
+      for (var x = 580; x < W; x += 46) ctx.fillRect(x + Math.sin(s.t / 400 + x) * 6, GY - 4 + (x % 3) * 12, 18, 2);
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  /**
+   * The hero: a frog with a small round shield, built from ovals. Gear is
+   * drawn on it because a teammate asked for upgrades that are visible on the
+   * character: a helmet, a bigger shield, or gold gloves.
+   */
+  function drawFrog() {
+    var parrying = s.mode === 'playing' && s.t - s.pressAt < s.eff.parryActiveMs;
+    ctx.save(); ctx.translate(FX, GY); ctx.scale(FS, FS * (1 - 0.3 * fx.hurt));
+    var skin = fx.hurt > 0.5 ? '#e0705f' : '#5fbf4a', dark = fx.hurt > 0.5 ? '#b5493b' : '#3f8f34';
+    ctx.fillStyle = dark; oval(-14, -8, 17, 9); ctx.fill();            // back leg
+    ctx.fillStyle = skin; oval(0, -24, 27, 23); ctx.fill();            // body
+    ctx.fillStyle = '#d9efb6'; oval(7, -17, 15, 14); ctx.fill();       // belly
+    ctx.fillStyle = dark; oval(16, -3, 12, 5); ctx.fill();             // front foot
+    [[2, -47], [20, -44]].forEach(function (e) {                       // eyes sit on top of the head
+      ctx.fillStyle = skin; circle(e[0], e[1], 10); ctx.fill();
+      ctx.fillStyle = '#fff'; circle(e[0] + 1, e[1] - 1, 6.5); ctx.fill();
+      ctx.fillStyle = '#1c2a18'; circle(e[0] + 3, e[1] - 1, 3); ctx.fill();
+    });
+    ctx.strokeStyle = '#2c5e25'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(14, -30, 9, 0.3, 2.0); ctx.stroke(); // mouth
+    if (s.gear === 'helmet') {
+      ctx.fillStyle = '#aeb6c6'; ctx.beginPath(); ctx.arc(9, -50, 21, Math.PI, 0); ctx.fill();
+      ctx.fillStyle = '#7c8496'; ctx.fillRect(-13, -52, 44, 5);
+      ctx.fillStyle = '#d6524a'; oval(9, -74, 4, 9); ctx.fill();
+    }
+    var hx = parrying ? 34 : 30, hy = parrying ? -42 : -22;
+    limb(14, -24, hx, hy, 6, dark);
+    if (s.gear === 'gloves') { ctx.fillStyle = '#f2c14e'; circle(hx - 7, hy + (parrying ? 8 : 1), 6); ctx.fill(); circle(16, -3, 5); ctx.fill(); }
+    // The shield stays tiny against everything, unless gear makes it bigger.
+    var big = s.gear === 'shield' ? 1.55 : 1;
+    if (parrying) { ctx.fillStyle = 'rgba(255,240,170,0.5)'; circle(hx, hy, 21 * big); ctx.fill(); }
+    ctx.fillStyle = '#8a5a2b'; circle(hx, hy, 14 * big); ctx.fill();
+    ctx.fillStyle = s.gear === 'shield' ? '#d9b45a' : '#c99a4e'; circle(hx, hy, 10 * big); ctx.fill();
+    ctx.fillStyle = '#e9d9a8'; circle(hx, hy, 3.5 * big); ctx.fill();
+    ctx.restore();
+  }
+
+  /**
+   * How far a beaten boss has been knocked away. When the finisher is
+   * parried it flies back to its owner (see drawAttacks) and arrives after
+   * about 450 ms; from then on the boss leaves the screen with it.
+   * @returns {?{dx:number, dy:number, rot:number}} null while the boss stands.
+   */
+  function bossExit() {
+    var last = s.attacks[s.attacks.length - 1];
+    if (!last || !last.finisher || last.outcome !== 'parried') return null;
+    var d = (s.t - last.doneAt - 450) / 1000;
+    if (d <= 0) return null;
+    return { dx: 900 * d, dy: -700 * d + 300 * d * d, rot: d * 7 };
+  }
+
+  function drawNecromancer() {
+    if (bossNow() !== 0 || s.mode === 'title') return;
+    var ex = bossExit(), bob = Math.sin(s.t / 500) * 4;
+    // He raises the staff whenever anything of his is on its way, so the
+    // player can glance at him to see that an attack has been ordered.
+    var busy = s.attacks.some(function (a) { return !a.outcome && s.t >= a.start; });
+    ctx.save(); ctx.translate(NECRO.x + (ex ? ex.dx : 0), NECRO.y + bob + (ex ? ex.dy : 0)); if (ex) ctx.rotate(ex.rot);
+    ctx.fillStyle = '#4a2d6b'; ctx.beginPath(); ctx.moveTo(-50, 0); ctx.lineTo(50, 0); ctx.lineTo(16, -150); ctx.lineTo(-16, -150); ctx.fill(); // robe
+    ctx.fillStyle = '#2b1a40'; circle(0, -158, 28); ctx.fill();                                          // hood
+    ctx.fillStyle = '#9dff8a'; circle(-10, -160, 4); ctx.fill(); circle(6, -160, 4); ctx.fill();         // eyes
+    limb(-30, -110, -58, busy ? -170 : -120, 8, '#4a2d6b');                                               // arm
+    limb(-58, 0, -58, -190, 5, '#7a5a3a');                                                                // staff
+    ctx.fillStyle = busy ? '#c9ff9a' : '#6fae62'; circle(-58, -196, busy ? 11 + Math.sin(s.t / 60) * 2 : 8); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawProjectileGuy() {
+    if (bossNow() !== 1 || s.mode === 'title') return;
+    var ex = bossExit();
+    ctx.save(); ctx.translate(GUY.x + (ex ? ex.dx : 0), GUY.y + (ex ? ex.dy : 0)); if (ex) ctx.rotate(ex.rot);
+    ctx.fillStyle = '#5b6b45'; rrect(-24, -92, 48, 92, 8); ctx.fill();                                   // coat
+    ctx.fillStyle = '#e2b98f'; circle(0, -106, 16); ctx.fill();                                           // head
+    ctx.fillStyle = '#3c4a2e'; ctx.fillRect(-26, -122, 52, 8); rrect(-15, -140, 30, 20, 5); ctx.fill();  // big hat
+    ctx.fillStyle = '#3a2a1c'; ctx.fillRect(-12, -102, 20, 4);                                            // moustache
+    ctx.fillStyle = '#f2c14e'; circle(-8, -70, 4); ctx.fill(); circle(-8, -56, 4); ctx.fill();            // medals
+    // He points at you the whole time. He never throws anything himself,
+    // which is the difference from the necromancer's last phase.
+    limb(-20, -78, -58, -88, 8, '#5b6b45');
+    ctx.restore();
+  }
+
+  /** Three cowboys. Each one's draw is the tell for its bullet. */
+  function drawCowboys() {
+    if (s.stage !== 5 || s.mode === 'title') return;
+    var flee = stageDone() ? Math.max(0, s.t - lastAt() - 300) * 0.9 : 0;
+    var shots = ofKind('bullet');
+    COWBOYS.forEach(function (x, i) {
+      // q runs 0 to 1 over the draw: hand to holster, then gun up. The
+      // bullet itself only exists for the last 150 ms, far too fast to
+      // react to, so this hand is what the player actually parries.
+      var a = null;
+      shots.forEach(function (b) { if (!a && b.from === i && !b.outcome && s.t >= b.start) a = b; });
+      var q = a ? clamp01((s.t - a.start) / (a.windup - 150)) : 0;
+      var bx = x + flee;
+      ctx.fillStyle = '#7a4f2e'; rrect(bx - 10, -46 + GY, 20, 46, 5); ctx.fill();
+      ctx.fillStyle = '#e2b98f'; circle(bx, GY - 55, 9); ctx.fill();
+      ctx.fillStyle = '#3a2a1c'; ctx.fillRect(bx - 17, GY - 64, 34, 4); rrect(bx - 9, GY - 76, 18, 13, 4); ctx.fill();
+      var hx = bx - lerp(6, 30, easeOut(q)), hy = GY - lerp(20, 44, easeOut(q));
+      limb(bx - 6, GY - 40, hx, hy, 5, '#7a4f2e');
+      if (a) {
+        ctx.fillStyle = '#2a2a2a'; ctx.fillRect(hx - 12, hy - 3, 12, 5);
+        // A "!" over the head the moment the draw starts: a second cue that
+        // does not rely on the timing ring.
+        if (q < 0.5) text('!', bx, GY - 86, 22, '#fff2a8');
+        if (q >= 1) { ctx.fillStyle = '#fff2a8'; circle(hx - 16, hy, 8); ctx.fill(); }
+      }
+    });
+  }
+
+  function drawGunNest() {
+    if (s.stage !== 6 || s.mode === 'title') return;
+    var spin = casting('mg');
+    ctx.fillStyle = '#8b7a55'; rrect(GUN.x - 10, GY - 22, 90, 22, 8); ctx.fill();      // sandbags
+    ctx.fillStyle = '#6f6243'; rrect(GUN.x + 6, GY - 40, 60, 20, 8); ctx.fill();
+    ctx.fillStyle = '#2f3440'; ctx.fillRect(GUN.x - 44, GUN.y - 5 + (spin ? Math.sin(s.t / 18) * 1.5 : 0), 64, 10);  // barrel
+    if (spin) { ctx.fillStyle = 'rgba(255,220,120,0.9)'; circle(GUN.x - 50, GUN.y, 5 + Math.random() * 6); ctx.fill(); }
+  }
+
+  /** The battleship's own shape, centred on its waterline. Also a sprite. */
+  function shipShape() {
+    ctx.fillStyle = '#6a7384'; ctx.beginPath(); ctx.moveTo(-140, -34); ctx.lineTo(130, -34); ctx.lineTo(108, 0); ctx.lineTo(-112, 0); ctx.fill(); // hull
+    ctx.fillStyle = '#8791a3'; ctx.fillRect(-50, -62, 90, 28); ctx.fillRect(-22, -86, 40, 24);                                                     // decks
+    ctx.fillStyle = '#4c5364'; ctx.fillRect(0, -112, 14, 28);                                                                                       // funnel
+    ctx.fillStyle = '#4c5364'; rrect(-108, -50, 34, 16, 5); ctx.fill(); ctx.fillRect(-142, -46, 38, 6);                                            // front turret
+    rrect(64, -50, 30, 16, 5); ctx.fill();
+    ctx.fillStyle = '#b8434a'; ctx.fillRect(-112, -6, 220, 6);
+  }
+  function drawShipAtRest() {
+    if (s.stage !== 7 || s.mode === 'title') return;
+    var ship = ofKind('ship')[0];
+    // Once the ship itself is the attack, SPRITES.ship draws it instead.
+    if (ship && s.t >= ship.start) return;
+    ctx.save(); ctx.globalAlpha = clamp01(s.t / 1200);
+    ctx.translate(SHIP.x, SHIP.y + Math.sin(s.t / 600) * 3); shipShape(); ctx.restore();
+  }
+
+  /**
+   * Where an attack is, in screen pixels, `p` of the way through its windup
+   * (0 = just appeared, 1 = touching the shield).
+   *
+   * The shape of each path IS the attack's tell, so each kind differs:
+   * skeletons hop in time, ghosts fade out mid-flight, zombies lumber and
+   * then lunge, bullets do not exist until the last instant.
+   *
+   * @returns {{x:number, y:number, alpha:number, size:number}}
+   */
+  function place(a, p) {
+    var u, x, y;
+    switch (a.kind) {
+      case 'skeleton':
+        // Five hops per approach. The last hop lands exactly on impact.
+        return { x: lerp(1000, T.x + 20, p), y: GY - 34 - Math.abs(Math.sin(p * Math.PI * 5)) * 30, alpha: 1, size: 1 };
+      case 'ghost':
+        // Nearly invisible for the middle third. The player has to carry
+        // the rhythm through the gap, which is the lesson of this phase.
+        u = p < 0.3 ? 1 : p < 0.45 ? lerp(1, 0.12, (p - 0.3) / 0.15) : p < 0.72 ? 0.12 : lerp(0.12, 1, clamp01((p - 0.72) / 0.18));
+        return { x: lerp(1020, T.x + 52, p), y: T.y - 30 + Math.sin(p * 9) * 26 * (1 - p), alpha: u, size: 1 };
+      case 'zombie':
+        // Slow walk for most of the windup, then a fast lunge.
+        x = p < 0.78 ? lerp(1100, 420, p / 0.78) : lerp(420, 340, Math.pow((p - 0.78) / 0.22, 2));
+        return { x: x, y: GY - 120, alpha: 1, size: 1 };
+      case 'bolt':
+        u = p * p * 0.5 + p * 0.5;
+        return { x: lerp(STAFF.x, T.x, u), y: lerp(STAFF.y, T.y, u), alpha: 1, size: 1 };
+      case 'curse':
+        // Cast early, arrives late, wobbling. It overlaps the bolts so the
+        // player has to keep track of two things at once.
+        return { x: lerp(STAFF.x, T.x, p), y: lerp(STAFF.y, T.y, p) + Math.sin(p * Math.PI * 3) * 70 * (1 - p), alpha: 1, size: 1 };
+      case 'skull':
+        u = p * p;
+        return { x: lerp(STAFF.x, T.x + 120, u), y: lerp(STAFF.y - 40, T.y - 120, u), alpha: 1, size: lerp(0.1, 1, Math.pow(p, 1.4)) };
+      case 'arrow':
+        // A floppy high arc. Alternating heights so a pair does not overlap.
+        u = 150 + (a.n % 3) * 50;
+        return { x: lerp(1000, T.x, p), y: lerp(GY - 70, T.y, p) - 4 * u * p * (1 - p), alpha: 1, size: 1, rot: Math.atan2((T.y - GY + 70) - 4 * u * (1 - 2 * p), T.x - 1000) };
+      case 'bullet':
+        // Hidden while the cowboy draws; flies for the last 150 ms only.
+        u = clamp01((p * a.windup - (a.windup - 150)) / 150);
+        x = COWBOYS[a.from] - 46;
+        return { x: lerp(x, T.x, u), y: lerp(GY - 44, T.y, u), alpha: u > 0 ? 1 : 0, size: 1 };
+      case 'mg':
+        // Same idea, 450 ms of flight, so a burst is a visible stream.
+        u = clamp01((p * a.windup - (a.windup - 450)) / 450);
+        return { x: lerp(GUN.x - 50, T.x, u), y: lerp(GUN.y, T.y, u), alpha: u > 0 ? 1 : 0, size: 1 };
+      case 'shell':
+        return { x: lerp(SHIP.x - 130, T.x, p), y: lerp(SHIP.y - 46, T.y, p) - 4 * 300 * p * (1 - p), alpha: 1, size: 1 };
+      case 'ship':
+        // Shudders in the water for the first 30%, then the whole ship
+        // leaves the sea and comes down on the frog, growing as it nears.
+        u = Math.pow(clamp01((p - 0.3) / 0.7), 1.6);
+        return { x: lerp(SHIP.x, T.x + 170, u) + (p < 0.3 ? (Math.random() - 0.5) * 6 : 0), y: lerp(SHIP.y, T.y - 40, u) - 4 * 230 * u * (1 - u), alpha: 1, size: lerp(1, 2.6, u), rot: -u * 0.5 };
+    }
+    return { x: T.x, y: T.y, alpha: 1, size: 1 };
+  }
+
+  /*
+   * What each attack looks like, drawn around (0, 0), which is the point
+   * that meets the shield. `p` is windup progress, for the few that animate.
+   */
+  var SPRITES = {
+    skeleton: function (a, p) {
+      var wave = Math.sin(p * Math.PI * 10) * 10; // arms swing with the hops
+      ctx.strokeStyle = '#f1efe4'; ctx.lineWidth = 4; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(0, 14); ctx.moveTo(0, 14); ctx.lineTo(-8, 32); ctx.moveTo(0, 14); ctx.lineTo(8, 32);
+      ctx.moveTo(0, -2); ctx.lineTo(-16, -14 + wave); ctx.moveTo(0, -2); ctx.lineTo(16, -14 - wave); ctx.stroke();
+      ctx.fillStyle = '#f1efe4'; circle(0, -20, 11); ctx.fill();
+      ctx.fillStyle = '#20182e'; circle(-4, -21, 3); ctx.fill(); circle(4, -21, 3); ctx.fill();
+    },
+    ghost: function (a, p) {
+      ctx.fillStyle = '#eef3ff';
+      ctx.beginPath(); ctx.arc(0, -10, 50, Math.PI, 0);
+      // A wavy hem that ripples, so it reads as floating even when faint.
+      for (var i = 0; i <= 6; i++) ctx.lineTo(50 - i * 16.7, 50 + (i % 2 ? -12 : 0) + Math.sin(s.t / 120 + i) * 4);
+      ctx.fill();
+      ctx.fillStyle = '#2a2440'; oval(-18, -14, 8, 11); ctx.fill(); oval(14, -14, 8, 11); ctx.fill(); oval(-2, 12, 9, 12); ctx.fill();
+    },
+    zombie: function (a, p) {
+      // k is the lunge: 0 while walking, 1 at impact. The raised arm comes
+      // down onto the shield during it.
+      var k = Math.pow(clamp01((p - 0.78) / 0.22), 2), sway = Math.sin(p * 26) * 6 * (1 - k);
+      ctx.fillStyle = '#4f6b52'; rrect(-50 + sway, -90, 100, 150, 18); ctx.fill();     // body
+      ctx.fillStyle = '#3d5440'; rrect(-40 + sway, 56, 32, 64, 8); ctx.fill(); rrect(8 + sway, 56, 32, 64, 8); ctx.fill(); // legs
+      ctx.fillStyle = '#6d8f6a'; circle(sway - 4, -120, 36); ctx.fill();                // head
+      ctx.fillStyle = '#e9e36a'; circle(sway - 18, -124, 6); ctx.fill(); circle(sway + 4, -126, 8); ctx.fill();
+      ctx.fillStyle = '#2d3a2e'; ctx.fillRect(sway - 24, -104, 30, 6);
+      limb(-40 + sway, -70, lerp(-90, -128, k), lerp(-170, 58, k), 26, '#6d8f6a');     // slamming arm
+      limb(-36 + sway, -50, -84, -20, 22, '#5b7a59');
+    },
+    bolt: function () {
+      ctx.fillStyle = 'rgba(190,120,255,0.45)'; circle(0, 0, 17); ctx.fill();
+      ctx.fillStyle = '#e6c8ff'; circle(0, 0, 9); ctx.fill();
+    },
+    curse: function () {
+      ctx.fillStyle = 'rgba(120,255,140,0.35)'; circle(0, 0, 28 + Math.sin(s.t / 90) * 3); ctx.fill();
+      ctx.fillStyle = '#9dff8a'; circle(0, 0, 16); ctx.fill();
+      ctx.fillStyle = '#1c3a20'; circle(-5, -3, 3); ctx.fill(); circle(5, -3, 3); ctx.fill();
+    },
+    skull: function () {
+      ctx.fillStyle = 'rgba(150,255,140,0.35)'; circle(0, -10, 175); ctx.fill();
+      ctx.fillStyle = '#eef0e2'; circle(0, -20, 140); ctx.fill(); rrect(-70, 80, 140, 80, 18); ctx.fill();
+      ctx.fillStyle = '#1d2a1c'; oval(-55, -20, 38, 46); ctx.fill(); oval(55, -20, 38, 46); ctx.fill();
+      ctx.beginPath(); ctx.moveTo(0, 30); ctx.lineTo(-18, 70); ctx.lineTo(18, 70); ctx.fill();
+      for (var i = -2; i <= 2; i++) ctx.fillRect(i * 26 - 2, 100, 4, 60);
+      ctx.fillStyle = '#9dff8a'; circle(-55, -16, 12); ctx.fill(); circle(55, -16, 12); ctx.fill();
+    },
+    arrow: function () {
+      // Bent on purpose. These are the wimpy ones.
+      ctx.strokeStyle = '#d8c39a'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+      ctx.beginPath(); ctx.moveTo(-30, 0); ctx.quadraticCurveTo(-12, 7, 6, 0); ctx.stroke();
+      ctx.fillStyle = '#9a9a9a'; ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(5, -4); ctx.lineTo(5, 4); ctx.fill();
+      ctx.fillStyle = '#d6524a'; ctx.fillRect(-32, -3, 7, 6);
+    },
+    bullet: function () { limb(0, 0, 44, -4, 4, 'rgba(255,230,150,0.8)'); ctx.fillStyle = '#fff6d0'; circle(0, 0, 5); ctx.fill(); },
+    mg: function () { limb(0, 0, 34, 2, 3, 'rgba(255,170,90,0.8)'); ctx.fillStyle = '#ffe2a8'; circle(0, 0, 4.5); ctx.fill(); },
+    shell: function () {
+      ctx.fillStyle = 'rgba(255,150,60,0.35)'; circle(8, 0, 34); ctx.fill();
+      ctx.fillStyle = '#3b4050'; ctx.beginPath(); ctx.ellipse(0, 0, 30, 19, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#c9a24a'; ctx.fillRect(8, -19, 7, 38);
+    },
+    // Drawn with its waterline a little below the contact point so the bow
+    // is what meets the shield.
+    ship: function () { ctx.translate(40, 40); shipShape(); }
+  };
+
+  function drawAttacks() {
+    // Draw the soonest impact last, so the thing to parry next is on top.
+    for (var i = s.attacks.length - 1; i >= 0; i--) {
+      var a = s.attacks[i];
+      if (s.t < a.start) continue;
+      var st, rot = 0;
+      if (!a.outcome) {
+        st = place(a, clamp01((s.t - a.start) / a.windup)); rot = st.rot || 0;
+        st.p = clamp01((s.t - a.start) / a.windup);
+      } else if (a.outcome === 'parried') {
+        // Knocked away, up and back towards whoever sent it, spinning, so
+        // the player sees the result. A finisher goes back to its owner in
+        // a straight line and takes the boss with it (see bossExit).
+        var d = (s.t - a.doneAt) / 1000, end = place(a, 1);
+        if (d > 1.6) continue;
+        if (a.finisher) {
+          var home = bossNow() === 0 ? { x: NECRO.x, y: NECRO.y - 90 } : { x: GUY.x, y: GUY.y - 60 };
+          var q = clamp01(d / 0.45), over = Math.max(0, d - 0.45);
+          st = { x: lerp(end.x, home.x, q) + 900 * over, y: lerp(end.y, home.y, q) - 700 * over + 300 * over * over, alpha: 1, size: lerp(end.size, end.size * 0.55, q), p: 1 };
+          rot = d * 6;
+        } else {
+          st = { x: end.x + 640 * d, y: end.y - 620 * d + 700 * d * d, alpha: clamp01(1.4 - d), size: end.size, p: 1 };
+          rot = d * 12;
+        }
+      } else continue; // a hit: the red burst on the frog says enough
+      if (st.alpha <= 0) continue;
+      ctx.save(); ctx.globalAlpha = st.alpha; ctx.translate(st.x, st.y); ctx.rotate(rot); ctx.scale(st.size, st.size);
+      SPRITES[a.kind](a, st.p);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * One shrinking ring per attack that is about to land; it reaches the
+   * solid circle at impact. Limited to the next three so a burst does not
+   * turn the cue into noise. Optional, so the team can try reading the
+   * attacks themselves with it off.
+   */
+  function drawRings() {
+    if (!opt.ring || s.mode !== 'playing') return;
+    var base = 28, shown = 0;
+    for (var i = s.next; i < s.attacks.length && shown < 3; i++) {
+      var a = s.attacks[i], left = a.at - s.t;
+      // A ring is visible for at most 900 ms, so slow attacks do not hang a
+      // ring on screen for seconds before it matters.
+      var lead = Math.min(a.windup, 900);
+      if (left > lead) continue;
+      shown += 1;
+      var r = base + Math.max(0, left) / lead * 70;
+      var hot = left <= s.eff.parryActiveMs;
+      ctx.strokeStyle = hot ? '#fff2a8' : 'rgba(255,255,255,0.7)'; ctx.lineWidth = hot ? 4 : 2;
+      circle(T.x, T.y, r); ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1.5; circle(T.x, T.y, base); ctx.stroke();
+  }
+
+  /** Position of gear card `i` on the gear screen, in drawing units. */
+  function cardRect(i) { return { x: 52 + i * 218, y: 170, w: 202, h: 230 }; }
+
+  function drawGearIcon(id, x, y) {
+    if (id === 'helmet') {
+      ctx.fillStyle = '#aeb6c6'; ctx.beginPath(); ctx.arc(x, y + 10, 32, Math.PI, 0); ctx.fill();
+      ctx.fillStyle = '#7c8496'; ctx.fillRect(x - 36, y + 8, 72, 8);
+      ctx.fillStyle = '#d6524a'; oval(x, y - 28, 6, 13); ctx.fill();
+    } else if (id === 'shield') {
+      ctx.fillStyle = '#8a5a2b'; circle(x, y, 36); ctx.fill();
+      ctx.fillStyle = '#d9b45a'; circle(x, y, 27); ctx.fill();
+      ctx.fillStyle = '#e9d9a8'; circle(x, y, 9); ctx.fill();
+    } else if (id === 'gloves') {
+      ctx.fillStyle = '#f2c14e'; rrect(x - 34, y - 18, 28, 38, 10); ctx.fill(); rrect(x + 6, y - 18, 28, 38, 10); ctx.fill();
+      ctx.fillStyle = '#c99a2e'; ctx.fillRect(x - 34, y + 10, 28, 8); ctx.fillRect(x + 6, y + 10, 28, 8);
+    } else {
+      ctx.strokeStyle = '#8e95a6'; ctx.lineWidth = 6; circle(x, y, 30); ctx.stroke();
+      limb(x - 21, y + 21, x + 21, y - 21, 6, '#8e95a6');
+    }
+  }
+
+  function drawGearScreen() {
+    ctx.fillStyle = 'rgba(10,12,20,0.72)'; ctx.fillRect(0, 0, W, H);
+    text('THE NECROMANCER IS DOWN', W / 2, 70, 40, '#fff2a8');
+    text('A beat before the next one. Pick one piece of gear.', W / 2, 106, 20, '#e8ecf5');
+    text('Click a card, press 1 to 4, or use the arrow keys and Space', W / 2, 136, 15, '#aab1c2', 'center', '500');
+    GEAR_ORDER.forEach(function (id, i) {
+      var c = cardRect(i), g = GEAR[id], on = i === gearCursor;
+      ctx.fillStyle = on ? '#343b4f' : '#232733'; rrect(c.x, c.y, c.w, c.h, 12); ctx.fill();
+      ctx.strokeStyle = on ? '#fff2a8' : '#4a5166'; ctx.lineWidth = on ? 4 : 2; ctx.stroke();
+      drawGearIcon(id, c.x + c.w / 2, c.y + 70);
+      text((i + 1) + '. ' + g.name, c.x + c.w / 2, c.y + 142, 21, '#fff');
+      text(g.blurb, c.x + c.w / 2, c.y + 172, 13, '#d9dce3', 'center', '500');
+      text(g.effect, c.x + c.w / 2, c.y + 202, 14, '#fff2a8', 'center', '600');
+    });
+    text('Gear shows on the frog and lasts the rest of the run. Placeholder numbers.', W / 2, 432, 14, '#aab1c2', 'center', '500');
+  }
+
+  function drawHud() {
+    space();
+    if (s.mode === 'title') {
+      text('PARRY THE BOSSES', W / 2, 150, 54, '#fff');
+      text("Throwaway structure test: themed bosses, a beat, then the next one.", W / 2, 192, 19, '#e8ecf5');
+      text('A necromancer, a gear pick, then a guy with a lot of projectiles.', W / 2, 220, 17, '#cfd4e0', 'center', '500');
+      text('Press SPACE, click or tap to start', W / 2, 280, 26, '#fff2a8');
+      return;
+    }
+    var def = STAGES[s.stage];
+    // Hearts use a shape change (filled or hollow) as well as colour.
+    for (var i = 0; i < s.maxHearts; i++) {
+      ctx.fillStyle = '#ff6b6b'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      circle(28 + i * 26, 28, 9); if (i < s.hearts) ctx.fill(); ctx.stroke();
+    }
+    // One pip per attack. They are spaced by TIME, not evenly, so the row
+    // is a picture of the pattern: three clumps, each tighter than the last.
+    var first = s.attacks[0].at, span = Math.max(1, s.attacks[s.attacks.length - 1].at - first);
+    s.attacks.forEach(function (a) {
+      var x = 200 + (a.at - first) / span * 370;
+      ctx.fillStyle = a.outcome === 'parried' ? '#ffe28a' : a.outcome === 'hit' ? '#ff6b6b' : 'rgba(255,255,255,0.35)';
+      // Finishers are square so "this one matters" does not depend on colour.
+      if (a.finisher) ctx.fillRect(x - 6, 20, 12, 12); else { circle(x, 26, 3.5); ctx.fill(); }
+    });
+    // "Now" marker on the pip row.
+    if (s.mode === 'playing') { var nx = 200 + clamp01((s.t - first) / span) * 370; ctx.fillStyle = '#fff'; ctx.fillRect(nx - 1, 14, 2, 24); }
+    // Four blocks per boss show where this phase sits inside the escalation.
+    for (var b = 0; b < 4; b++) {
+      var idx = def.boss * 4 + b;
+      ctx.fillStyle = idx < s.stage ? '#ffe28a' : idx === s.stage ? '#fff' : 'rgba(255,255,255,0.25)';
+      ctx.fillRect(W - 20 - (4 - b) * 20, 44, 15, 6);
+    }
+    text(BOSSES[def.boss].note + ': ' + BOSSES[def.boss].name, W - 20, 34, 15, '#fff', 'right');
+    text(def.name, W - 20, 72, 14, '#ffe28a', 'right');
+    if (opt.auto) text('WATCH MODE', W - 20, 92, 12, '#fff2a8', 'right');
+    if (s.gear !== 'none') text('Gear: ' + GEAR[s.gear].name, 20, 62, 13, '#fff2a8', 'left', '600');
+
+    // Phase title card, during the quiet opening of each phase. A boss's
+    // first phase also announces the boss.
+    if (s.mode === 'playing' && s.t < 2800) {
+      ctx.globalAlpha = clamp01(s.t / 200) * clamp01((2800 - s.t) / 500);
+      if (s.stage % 4 === 0) text(BOSSES[def.boss].note.toUpperCase() + ': ' + BOSSES[def.boss].name, W / 2, 118, 24, '#fff2a8');
+      text(def.name, W / 2, 178, 56, '#fff');
+      text('Pattern: ' + def.pattern, W / 2, 214, 22, '#ffe28a');
+      ctx.globalAlpha = 1;
+    } else if (s.mode === 'playing') {
+      text('Pattern: ' + def.pattern, W / 2, 58, 14, '#cfd4e0', 'center', '500');
+    }
+
+    fx.popups.forEach(function (p, n) {
+      ctx.globalAlpha = clamp01(p.life * 2);
+      text(p.text, T.x + 60, T.y - 90 - (1 - p.life) * 50 - n * 4, Math.min(p.size, 52), p.color);
+      ctx.globalAlpha = 1;
+    });
+
+    // Narrator line. A voiced narrator was suggested; this is where it would
+    // speak. Shown as a caption so the idea can be judged without audio.
+    if (narrator.life > 0 && s.mode !== 'failed') {
+      ctx.globalAlpha = clamp01(narrator.life * 4);
+      text('\u201c' + narrator.text + '\u201d', W / 2, H - 24, 18, '#e8ecf5', 'center', 'italic 500');
+      ctx.globalAlpha = 1;
+    }
+
+    if (s.mode === 'gear') drawGearScreen();
+    if (s.mode === 'failed') {
+      ctx.fillStyle = 'rgba(10,12,20,0.6)'; ctx.fillRect(0, 0, W, H);
+      var a = s.attacks[s.next - 1];
+      var why = a && a.kind === 'ship' ? 'The battleship landed. On you.' : a && a.kind === 'skull' ? 'Cursed. Thoroughly.' : 'Out of hearts.';
+      text(why, W / 2, 220, 44, '#fff');
+      text('Press SPACE, click or tap to retry ' + def.name.toLowerCase(), W / 2, 270, 22, '#fff2a8');
+      text('Pattern: ' + def.pattern, W / 2, 306, 17, '#cfd4e0', 'center', '500');
+    }
+    if (s.mode === 'won') {
+      var since = performance.now() - wonAt;
+      ctx.fillStyle = 'rgba(10,12,20,' + 0.5 * clamp01(since / 600) + ')'; ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = clamp01(since / 600);
+      text('TWO BOSSES PARRIED', W / 2, 180, 56, '#fff2a8');
+      var sec = Math.round(s.runMs / 1000);
+      text(s.stats.parries + ' parries, ' + s.stats.perfects + ' perfect, ' + s.stats.hits + ' hits, ' + s.stats.retries + ' retries, ' +
+        Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2) + ', gear: ' + GEAR[s.gear].name.toLowerCase(), W / 2, 226, 19, '#fff');
+      text('Next boss, a beat, next boss... all the way up to the moon. Parry God: pending.', W / 2, 262, 17, '#cfd4e0', 'center', '500');
+      if (since > 2500) text('Press SPACE, click or tap to go again', W / 2, 310, 22, '#e8ecf5');
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawFx(sx, sy) {
+    space(sx, sy);
+    fx.rings.forEach(function (r) {
+      ctx.globalAlpha = r.life; ctx.strokeStyle = '#fff6c9'; ctx.lineWidth = r.w * r.life + 1; circle(r.x, r.y, r.r); ctx.stroke();
+    });
+    fx.sparks.forEach(function (p) { ctx.globalAlpha = p.life; ctx.fillStyle = p.color; ctx.fillRect(p.x - 2, p.y - 2, 4, 4); });
+    ctx.globalAlpha = 1;
+    if (fx.flash > 0.01) { space(); ctx.fillStyle = 'rgba(255,255,255,' + fx.flash + ')'; ctx.fillRect(0, 0, W, H); }
+  }
+
+  /* ---------------------------- frame loop ----------------------------- */
+  function frame(now) {
+    // Cap the step so returning to a background tab does not fast-forward
+    // through several attacks at once.
+    var dt = Math.min(100, now - lastFrame);
+
+    // Watch mode presses a few ms before each impact. It goes through the
+    // same press() as a player, so it shows exactly what a clean run looks
+    // like and doubles as a check that every attack can be parried. On the
+    // gear screen it waits long enough to read the cards, then takes the
+    // first one.
+    if (opt.auto && s.mode === 'playing') {
+      var a = s.attacks[s.next];
+      if (a && !a.graced && a.at - s.t <= dt + 1) run.press(Math.max(0, a.at - s.t - 5));
+    } else if (opt.auto && s.mode === 'gear' && now - gearAt > 3500) pickGear(GEAR_ORDER[0]);
+    run.update(dt);
+    lastFrame = now;
+
+    // The sky eases toward the current boss's scene. Time-based (not a
+    // fixed fraction per frame) so it takes the same time at any fps.
+    skyPos = lerp(skyPos, bossNow() + (s.mode === 'gear' ? 0.5 : 0), 1 - Math.exp(-dt / 700));
+
+    // Effects run on real time so they keep moving through hit-stop.
+    var ds = dt / 1000;
+    fx.sparks.forEach(function (p) { p.x += p.vx * ds; p.y += p.vy * ds; p.vy += 900 * ds; p.life -= ds * 1.6; });
+    fx.rings.forEach(function (r) { r.r += r.vr * ds; r.life -= ds * 1.5; });
+    fx.popups.forEach(function (p) { p.life -= ds * 1.3; });
+    fx.sparks = fx.sparks.filter(function (p) { return p.life > 0; });
+    fx.rings = fx.rings.filter(function (r) { return r.life > 0; });
+    fx.popups = fx.popups.filter(function (p) { return p.life > 0; });
+    fx.flash *= Math.exp(-dt / 140); fx.shake *= Math.exp(-dt / 160); fx.hurt = Math.max(0, fx.hurt - ds * 3);
+    // A narrator line stays up about five seconds.
+    narrator.life = Math.max(0, narrator.life - ds / 5);
+
+    var sh = opt.shake ? fx.shake : 0;
+    var sx = (Math.random() - 0.5) * 2 * sh, sy = (Math.random() - 0.5) * 2 * sh;
+
+    drawScene(sx, sy);
+    space(sx, sy);
+    drawShipAtRest(); drawNecromancer(); drawProjectileGuy(); drawCowboys(); drawGunNest();
+    drawFrog(); drawAttacks(); drawRings();
+    drawFx(sx, sy); drawHud();
+    requestAnimationFrame(frame);
+  }
+
+  // Test hook: lets an automated check read the state. Not used by the game.
+  window.__bossParry = { run: run, opt: opt, startRun: startRun, jumpToGear: jumpToGear };
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

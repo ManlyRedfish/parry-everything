@@ -1,0 +1,6 @@
+# Godot caches and the exported build can always be regenerated.
+.godot/
+build/*
+# The empty .gdignore stops Godot importing the exported icons back into the
+# project, which would pack them into the next export.
+!build/.gdignore

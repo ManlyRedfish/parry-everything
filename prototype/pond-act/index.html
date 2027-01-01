@@ -1,0 +1,1293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Act I, the Pond (throwaway test of levels that teach, then a boss)</title>
+<meta name="claude:search" content="A short one-button browser game prototype. A small frog with a shield hops along a path of lily pads across a pond. Three short levels each teach one parry pattern: mosquitoes one at a time, dragonflies in pairs, and skipping stones you have to wait for. Then a duck boss mixes all three. A structure test for a game jam idea.">
+<!--
+  THROWAWAY PROTOTYPE. Not the game, not an engine choice, not art direction.
+
+  Question this file exists to answer: does a teammate's idea work? The idea is
+  levels between bosses that introduce new pattern types. So this is one
+  act of the five-act idea, the first one, built as:
+
+    a small map:  a path of lily pads across a pond that the frog hops along.
+    Level 1:      mosquitoes. Teaches the parry itself: one at a time.
+    Level 2:      dragonflies. Teaches pairs: two quick presses.
+    Level 3:      skipping stones. Teaches waiting: count the skips.
+    Boss:         a duck. Uses all three patterns, mixed, then dives on you.
+
+  Because this would be the first thing a new player sees, it is tuned to be
+  easier than the other prototypes: slower patterns, more hearts, fewer
+  attacks. The parry numbers themselves are unchanged so the feel can still
+  be compared with the others.
+
+  None of this is a team decision. The duck, the bugs, the numbers and the
+  look are placeholders. The act's name comes from the team's five-act idea;
+  nothing else is taken from the concept picture, and all shapes here are
+  drawn in code.
+
+  Everything is one file with no outside art, fonts, sound or libraries, so
+  it can be opened from disk or hosted anywhere.
+
+  The file has two script blocks on purpose:
+    1. CORE: timing rules, level scripts and the map's unlock rule. No
+       drawing and no browser APIs, so a Node test can run it at any frame
+       rate.
+    2. SHELL: input, drawing, sound. It only shows what the core decided.
+-->
+<style>
+  html, body { margin: 0; background: #14161c; color: #d9dce3; font: 15px/1.4 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 10px; }
+  /* touch-action stops a phone from zooming or scrolling on a fast double tap,
+     which would otherwise eat parry presses. */
+  canvas { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; touch-action: manipulation; cursor: pointer; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  button { font: inherit; color: inherit; background: #262a35; border: 1px solid #3b4152; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+  button:hover { background: #303646; }
+  label { display: inline-flex; gap: 5px; align-items: center; }
+  .note { color: #8e95a6; font-size: 13px; margin-top: 10px; }
+  .sep { flex: 1; }
+  .grp { color: #8e95a6; font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <p class="note" id="stats-notice" hidden>This prototype records anonymous gameplay stats</p>
+  <canvas id="c" width="960" height="540" aria-label="Game area. Press space, click or tap to parry."></canvas>
+  <div class="row">
+    <button id="restart" title="R">Restart act</button>
+    <span class="grp">Jump to:</span>
+    <button id="toMap">Map (all unlocked)</button>
+    <button data-stage="0">Mosquitoes</button>
+    <button data-stage="1">Dragonflies</button>
+    <button data-stage="2">Skipping stones</button>
+    <button data-stage="3">The Duck</button>
+    <span class="sep"></span>
+    <button id="mute" title="M">Sound: on</button>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="ring" checked> Timing ring</label>
+    <label><input type="checkbox" id="shake" checked> Screen shake</label>
+    <label><input type="checkbox" id="auto"> Watch mode (plays for you)</label>
+  </div>
+  <p class="note">
+    One button: <b>Space</b>, click or tap. Press just before an attack lands. On the map, Space hops into the next
+    level; arrow keys or a click pick an earlier one to replay. Each level teaches one pattern and repeats it three
+    times, a little faster each time. The boss mixes all three. Run out of hearts and only that level restarts.
+    Throwaway test of "levels that teach, then a boss": the duck, the bugs and the numbers are placeholders for the team.
+  </p>
+</main>
+
+<script src="../telemetry/session.js"></script>
+<script>
+/* ==========================================================================
+ * CORE: timing rules, level scripts and the map's unlock rule. No DOM, no
+ * canvas, no audio.
+ *
+ * The parry rule is the same one the earlier prototypes use, so they can be
+ * compared fairly: a press protects the player for `parryActiveMs`; an
+ * attack is parried if a press happened at most that long BEFORE its impact,
+ * or at most `lateGraceMs` AFTER it.
+ *
+ * The run logic is the themed boss prototype's (scripted impact times, walked
+ * event by event so frame rate cannot change a result). What is new here:
+ *   - after a level the run returns to a MAP instead of rolling straight on,
+ *     and the map decides what can be entered (anything already cleared, plus
+ *     the next one);
+ *   - the levels are built to TEACH: each uses one attack kind only, and the
+ *     boss is the first place the kinds are mixed.
+ * ========================================================================== */
+(function () {
+  'use strict';
+
+  /**
+   * Tuning values. Times are milliseconds. None are team decisions; the
+   * parry numbers are copied from the earlier prototypes so the feel matches.
+   */
+  var CFG = {
+    // How long one press protects you. Main difficulty dial.
+    parryActiveMs: 160,
+    // A press this soon after impact still counts. Covers screen and keyboard
+    // delay. The hit is held back this long while we wait, so keep it small.
+    lateGraceMs: 40,
+    // After a whiffed press, further presses are ignored this long. This is
+    // what stops mashing from working.
+    parryCooldownMs: 350,
+    // A press this close to the exact impact is labelled PERFECT. Cosmetic.
+    perfectMs: 50,
+    // Hits allowed per level. One more than the other prototypes because
+    // this act is where a new player learns; refilled every level, and a
+    // failure restarts only that level.
+    hearts: 5
+  };
+
+  /**
+   * Per attack kind:
+   *   windup:  how long before impact the attack becomes visible. A long
+   *            windup is a slow, readable attack; a short one is a snap.
+   *   hitstop: how long the whole game freezes on contact. The freeze is the
+   *            cheapest way to make an impact feel heavy, so it grows with
+   *            the size of the thing being parried.
+   *
+   * Windups here are longer than in the other prototypes on purpose: a first
+   * act should give the player time to see what is coming.
+   */
+  var KINDS = {
+    mosquito:  { windup: 1300, hitstop: 30 },
+    dragonfly: { windup: 1100, hitstop: 40 },
+    // Stones and bread skip three times on the water before arriving, so the
+    // windup is four equal beats: skip, skip, skip, NOW.
+    stone:     { windup: 2000, hitstop: 70 },
+    quack:     { windup: 1300, hitstop: 40 },
+    peck:      { windup: 1000, hitstop: 50 },
+    bread:     { windup: 2000, hitstop: 70 },
+    duck:      { windup: 3200, hitstop: 280 }
+  };
+
+  // Impacts are never closer together than this. It has to stay above
+  // lateGraceMs (or a late press could belong to two attacks). The other
+  // prototypes allow 250 ms; this act stays slower so a pair is two clear
+  // presses, not a flutter.
+  var MIN_GAP = 320;
+
+  /**
+   * Builds a level's attack list from a repeating pattern.
+   *
+   * @param {number} first   Impact time of the first attack (ms from level
+   *        start). About 3.6 s, which leaves room for the title card.
+   * @param {Array} steps    The pattern: [gapBefore, kind, opts] per attack.
+   *        The first step's gap is ignored; `rest` separates repeats.
+   * @param {number} rest    Pause between repeats, before tempo scaling.
+   * @param {number[]} tempos  One entry per repeat. 1.2 means 20% faster:
+   *        every gap is divided by it. This is the "increased pacing".
+   * @param {Array} [tail]   Extra attacks after the repeats, same step shape,
+   *        not tempo-scaled. Used for the boss's finisher.
+   * @returns {object[]} Attacks in impact order: {kind, at, windup, rep, ...opts}
+   */
+  function pattern(first, steps, rest, tempos, tail) {
+    var out = [], t = first, n = 0;
+    function add(step, rep) {
+      var a = { kind: step[1], at: Math.round(t), windup: KINDS[step[1]].windup, rep: rep, n: n++ };
+      var o = step[2] || {};
+      for (var key in o) a[key] = o[key];
+      out.push(a);
+    }
+    tempos.forEach(function (tempo, rep) {
+      steps.forEach(function (step, i) {
+        if (i > 0) t += Math.max(MIN_GAP, step[0] / tempo);
+        add(step, rep);
+      });
+      t += rest / tempo;
+    });
+    (tail || []).forEach(function (step) { t += step[0]; add(step, tempos.length); });
+    return out;
+  }
+
+  /*
+   * The act: three levels and a boss. `name` is what the player fights,
+   * `teaches` is the one idea the level exists for (shown on the map),
+   * `pattern` is the rhythm in words, and `line` is narrator text (a
+   * voiced narrator was suggested; text stands in for it).
+   *
+   * Levels 1 to 3 each use a single kind so the player meets one idea at a
+   * time. The boss is the only stage that mixes kinds, and it uses exactly
+   * the three rhythms the levels taught: quacks arrive like mosquitoes,
+   * pecks like dragonflies, and bread skips like the stones.
+   *
+   * `finisher: true` means a miss fails the level no matter how many hearts
+   * are left, so the boss can never be beaten with its big moment going wrong.
+   */
+  var STAGES = [
+    {
+      name: 'MOSQUITOES', teaches: 'the parry', pattern: 'one at a time',
+      line: 'Lesson one. Something small and annoying.', endPad: 1600,
+      attacks: pattern(3600, [[0, 'mosquito'], [1400, 'mosquito'], [1400, 'mosquito'], [1400, 'mosquito']], 1900, [1, 1.15, 1.3])
+    },
+    {
+      name: 'DRAGONFLIES', teaches: 'pairs', pattern: 'zip-zip ... zip-zip',
+      line: 'They hover, then they go. Always in twos.', endPad: 1600,
+      attacks: pattern(3600, [[0, 'dragonfly', { lane: 0 }], [460, 'dragonfly', { lane: 1 }], [1700, 'dragonfly', { lane: 0 }], [460, 'dragonfly', { lane: 1 }]], 1900, [1, 1.12, 1.25])
+    },
+    {
+      name: 'SKIPPING STONES', teaches: 'waiting', pattern: 'skip, skip, skip, NOW',
+      line: 'Somebody on the shore is bored. Count the skips.', endPad: 1600,
+      // The gap is longer than a stone's windup for the first two repeats,
+      // so only one stone is on the water at a time while the idea is new.
+      attacks: pattern(3800, [[0, 'stone'], [2500, 'stone'], [2500, 'stone']], 2500, [1, 1.1, 1.3])
+    },
+    {
+      name: 'THE DUCK', boss: true, teaches: 'all three, mixed', pattern: 'quack, quack, peck-peck, bread',
+      line: 'A duck. A normal duck. You are a frog, so this is a boss.', endPad: 3200,
+      attacks: pattern(3800, [[0, 'quack'], [1400, 'quack'], [1500, 'peck'], [460, 'peck'], [2300, 'bread']], 1800, [1, 1.1, 1.2],
+        [[2600, 'duck', { finisher: true }]])
+    }
+  ];
+
+  /**
+   * Creates one run through the act.
+   *
+   * @param {object} cfg  Tuning values, same shape as CFG. Never modified.
+   * @param {object} [opts]
+   * @param {function(string, object)} [opts.onEvent]  Called with 'map',
+   *        'stage', 'windup', 'parryStart', 'locked', 'parried', 'hit',
+   *        'failed', 'cleared', 'won'. The shell uses these for sound,
+   *        effects and the stats hook. The core never depends on them.
+   * @returns {{state: object, reset: function, enter: function,
+   *            startStage: function, unlockAll: function, update: function,
+   *            press: function}}
+   */
+  function createRun(cfg, opts) {
+    opts = opts || {};
+    var emit = opts.onEvent || function () {};
+
+    // All mutable state lives here so the shell can read it for drawing.
+    var s = {
+      t: 0,               // level clock in ms; frozen during hit-stop
+      mode: 'title',      // 'title' | 'map' | 'playing' | 'failed' | 'won'
+      stage: 0,           // level being played, or last played while on the map
+      unlocked: 0,        // highest level index the map will let you enter
+      hearts: cfg.hearts,
+      maxHearts: cfg.hearts,
+      attacks: [],        // copies of the level script plus outcome fields
+      next: 0,            // index of the first attack not yet resolved
+      windups: [],        // same attacks, sorted by when their windup starts
+      nextWindup: 0,
+      endAt: 0,           // level clock time at which the level is over
+      hitStopLeft: 0,     // real ms of freeze still to serve
+      pressAt: -Infinity, // level time of the last accepted press
+      lockedUntil: -Infinity,
+      runMs: 0,           // real time spent playing, for the end screen
+      stats: { parries: 0, perfects: 0, hits: 0, retries: 0 }
+    };
+
+    /** Starts a new run on the map with only level 1 open. */
+    function reset() {
+      s.mode = 'map'; s.stage = 0; s.unlocked = 0; s.t = 0;
+      s.attacks = []; s.windups = []; s.next = 0; s.nextWindup = 0;
+      s.runMs = 0; s.stats = { parries: 0, perfects: 0, hits: 0, retries: 0 };
+      emit('map', { fresh: true });
+    }
+
+    /** Test tool: opens every level on the map. */
+    function unlockAll() { s.unlocked = STAGES.length - 1; }
+
+    /**
+     * Begins level `i` from its start with full hearts. Does not check the
+     * map's unlock rule; `enter` is the checked way in, and this one is used
+     * for retries and by the jump buttons.
+     */
+    function startStage(i) {
+      var def = STAGES[i];
+      s.stage = i; s.t = 0; s.mode = 'playing';
+      s.hearts = s.maxHearts;
+      s.hitStopLeft = 0;
+      s.pressAt = -Infinity; s.lockedUntil = -Infinity;
+      // Copy the script so outcomes written onto attacks never leak into the
+      // next attempt at the same level.
+      s.attacks = def.attacks.map(function (a, n) {
+        var c = {}; for (var key in a) c[key] = a[key];
+        c.index = n; c.start = a.at - a.windup;
+        c.outcome = null;   // 'parried' | 'hit'
+        c.doneAt = 0;       // level time it was resolved
+        c.graced = false;   // true once impact passed and we wait out the grace
+        return c;
+      });
+      s.next = 0;
+      // Windups do not start in impact order (bread is thrown before the
+      // pecks that land ahead of it), so they get their own sorted list.
+      s.windups = s.attacks.slice().sort(function (a, b) { return a.start - b.start; });
+      s.nextWindup = 0;
+      s.endAt = def.attacks[def.attacks.length - 1].at + def.endPad;
+      emit('stage', { index: i });
+    }
+
+    /**
+     * Enters a level from the map. Allowed for anything already cleared (so
+     * a level can be replayed for practice) and for the next uncleared one.
+     * @returns {boolean} true if the level started.
+     */
+    function enter(i) {
+      if (s.mode !== 'map' || !(i >= 0) || i > s.unlocked || i >= STAGES.length) return false;
+      startStage(i);
+      return true;
+    }
+
+    /** The one rule that decides a parry. See the header comment. */
+    function covers(a) {
+      return s.pressAt >= a.at - cfg.parryActiveMs && s.pressAt <= a.at + cfg.lateGraceMs;
+    }
+
+    function resolveParry(a) {
+      var offset = s.pressAt - a.at; // negative = pressed before impact
+      a.outcome = 'parried'; a.doneAt = s.t;
+      s.next += 1;
+      s.hitStopLeft = KINDS[a.kind].hitstop;
+      // The press is used up, so it cannot also cover the next attack, and
+      // the cooldown is cleared: a correct parry must never lock the player
+      // out of the second half of a pair.
+      s.pressAt = -Infinity;
+      s.lockedUntil = s.t;
+      s.stats.parries += 1;
+      var perfect = Math.abs(offset) <= cfg.perfectMs;
+      if (perfect) s.stats.perfects += 1;
+      emit('parried', { attack: a, offset: offset, perfect: perfect });
+    }
+
+    function resolveHit(a) {
+      // "early" tells the player why they were hit: they pressed during this
+      // attack but the window had closed before it landed. In a teaching act
+      // that feedback matters more than anywhere else.
+      var early = s.pressAt >= a.start && s.pressAt < a.at - cfg.parryActiveMs;
+      a.outcome = 'hit'; a.doneAt = s.t;
+      s.next += 1;
+      s.hitStopLeft = Math.round(KINDS[a.kind].hitstop * 0.6);
+      s.hearts -= a.finisher ? s.hearts : 1;
+      s.stats.hits += 1;
+      emit('hit', { attack: a, early: early });
+      if (s.hearts <= 0) { s.mode = 'failed'; emit('failed', { attack: a }); }
+    }
+
+    /**
+     * Advances the run by `dt` real milliseconds.
+     *
+     * Rather than adding dt and checking what happened, this walks from one
+     * scheduled moment to the next (a windup starting, an impact, the end of
+     * a grace period, the end of the level) and sets the clock to exactly
+     * that moment before acting. A 20 fps laptop and a 240 fps monitor
+     * therefore judge the same press the same way.
+     */
+    function update(dt) {
+      if (s.mode === 'title' || !(dt > 0)) return;
+      if (s.mode === 'playing') s.runMs += dt;
+
+      // Serve any freeze first. Hit-stop is real time during which the level
+      // clock does not move.
+      if (s.hitStopLeft > 0) {
+        var served = Math.min(dt, s.hitStopLeft);
+        s.hitStopLeft -= served; dt -= served;
+        if (dt <= 0) return;
+      }
+
+      var target = s.t + dt;
+      while (s.mode === 'playing') {
+        var a = s.attacks[s.next];
+        var w = s.windups[s.nextWindup];
+        var tImpact = a ? (a.graced ? a.at + cfg.lateGraceMs : a.at) : s.endAt;
+        var tWindup = w ? w.start : Infinity;
+
+        if (tWindup <= tImpact && tWindup <= target) {
+          // Only tells the shell to play a cue. Nothing is decided here.
+          s.t = Math.max(s.t, tWindup);
+          s.nextWindup += 1;
+          emit('windup', { attack: w });
+          continue;
+        }
+        if (tImpact > target) break;
+        s.t = tImpact;
+
+        if (!a) {
+          // Level complete. Unlike the other prototypes the run does not roll
+          // on by itself: it goes back to the map and waits, so the player
+          // gets a breath and sees the path move forward.
+          if (s.stage + 1 >= STAGES.length) { s.mode = 'won'; emit('won', {}); break; }
+          s.unlocked = Math.max(s.unlocked, s.stage + 1);
+          s.mode = 'map'; emit('cleared', { index: s.stage });
+          break;
+        }
+        if (!a.graced) {
+          if (covers(a)) resolveParry(a);
+          else if (cfg.lateGraceMs > 0) a.graced = true;
+          else resolveHit(a);
+        } else {
+          // press() resolves a good late press the moment it arrives, so
+          // getting here normally means a hit. Checked again because a press
+          // can be stamped slightly ahead of the clock (see press()).
+          if (covers(a)) resolveParry(a); else resolveHit(a);
+        }
+
+        // If that moment started a freeze, the rest of this frame is spent
+        // frozen instead of moving the clock.
+        if (s.hitStopLeft > 0) {
+          var rest = target - s.t;
+          var used = Math.min(rest, s.hitStopLeft);
+          s.hitStopLeft -= used;
+          target = s.t + (rest - used);
+        }
+      }
+      // After a failure, on the map and after the win the clock keeps
+      // running so animations can finish; nothing more is scheduled.
+      if (target > s.t) s.t = target;
+    }
+
+    /**
+     * Registers one parry press. Call once per key-down or tap; the shell
+     * ignores key repeat, which is what makes holding the button useless.
+     *
+     * @param {number} [offsetMs=0] How long after the last update() the press
+     *        really happened. Frames are 7 to 33 ms apart; without this a
+     *        press would be rounded back to the previous frame and timing
+     *        would feel different on slow machines.
+     * @returns {boolean} true if the press started a parry, false if ignored.
+     */
+    function press(offsetMs) {
+      if (s.mode !== 'playing') return false;
+      // During hit-stop the clock is frozen, so there is nothing to add.
+      var when = s.t + (s.hitStopLeft > 0 ? 0 : Math.max(0, offsetMs || 0));
+      if (when < s.lockedUntil) {
+        // Ignoring the press, rather than restarting the window, is the
+        // anti-mash rule.
+        emit('locked', {});
+        return false;
+      }
+      s.pressAt = when;
+      s.lockedUntil = when + cfg.parryActiveMs + cfg.parryCooldownMs;
+      var a = s.attacks[s.next];
+      var previous = s.attacks[s.next - 1];
+      // Measure accepted presses against the same clock the judge uses.
+      // A just-missed landing may be closer than the next visible attack.
+      var offset = a && when >= a.start ? when - a.at : null;
+      var late = previous?.outcome === 'hit' ? when - previous.at : null;
+      if (late !== null && late <= 400 && (offset === null || late < Math.abs(offset))) offset = late;
+      emit('parryStart', { offset: offset });
+      if (a && a.graced && covers(a)) resolveParry(a);
+      return true;
+    }
+
+    return { state: s, reset: reset, enter: enter, startStage: startStage, unlockAll: unlockAll, update: update, press: press };
+  }
+
+  // globalThis so the same block runs in a browser and under Node for tests.
+  globalThis.PondAct = { CFG: CFG, KINDS: KINDS, STAGES: STAGES, MIN_GAP: MIN_GAP, createRun: createRun };
+})();
+</script>
+
+<script>
+/* ==========================================================================
+ * SHELL: input, drawing, sound. Nothing here decides a parry.
+ *
+ * Two views share one canvas: the MAP (a path of lily pads seen from above)
+ * and the LEVEL (the frog on a pad seen from the side). Every attack,
+ * whatever it looks like, is one thing travelling to the frog's shield and
+ * arriving at its impact time. `place()` says where an attack is and
+ * `SPRITES` says what it looks like.
+ * ========================================================================== */
+(function () {
+  'use strict';
+  var PA = window.PondAct, CFG = PA.CFG, STAGES = PA.STAGES;
+  var canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+  var W = 960, H = 540; // logical size; the backing store is scaled for sharp text
+
+  // Level layout. GY is the waterline. The frog is drawn 1.4x so the shield
+  // is easy to see; T is the centre of the raised shield, the point every
+  // attack travels to.
+  var GY = 430, FX = 160, FS = 1.4;
+  var T = { x: FX + 34 * FS, y: GY - 42 * FS };
+  // Where the duck floats, and where its head is (pecks start there).
+  var DUCK = { x: 800, y: GY - 40 }, DUCKHEAD = { x: DUCK.x - 52, y: DUCK.y - 52 };
+
+  // Map layout: where the frog starts, then one lily pad per stage. The
+  // positions make a wandering path so it reads as a journey, not a menu.
+  var START = { x: 84, y: 408 };
+  var NODES = [{ x: 250, y: 338 }, { x: 418, y: 392 }, { x: 592, y: 318 }, { x: 772, y: 352 }];
+
+  // Effect size per attack kind. 1 = one sword swing in the first prototype.
+  // Kept small on purpose: the pond is the bottom of the escalation ladder,
+  // so later acts have somewhere to go. Only the duck gets a big one.
+  var POWER = { mosquito: 0.5, dragonfly: 0.8, stone: 1.3, quack: 0.9, peck: 1.1, bread: 1.3, duck: 4.5 };
+
+  var opt = { ring: true, shake: true, auto: false, muted: false };
+  var run = PA.createRun(CFG, { onEvent: onEvent });
+  var s = run.state;
+
+  var fx = { sparks: [], rings: [], popups: [], flash: 0, shake: 0, hurt: 0 };
+  var narrator = { text: '', life: 0 };
+  var failedAt = 0, wonAt = 0, mapAt = 0;  // real timestamps, so a stray press cannot skip a screen
+  // The map's own state. `sel` is the highlighted pad; the little frog hops
+  // from `from` to the selected pad starting at real time `t0`.
+  var map = { sel: 0, from: { x: START.x, y: START.y }, t0: 0 };
+  var HOP_MS = 520;
+  var lastFrame = performance.now();
+
+  /* ---------------------------- stats hook ------------------------------ */
+  /**
+   * The one place gameplay events leave the page's own logic, using the same
+   * two channels as the swarm and boss prototypes so the hosted site can
+   * receive this one the same way. The recorder subscribes on the hosted page.
+   *
+   *   window.addEventListener('parry-prototype-event', function (e) { e.detail ... });
+   *   window.parryPrototypeTrack = function (detail) { ... };
+   *
+   * detail = { prototype: 'pond-act', name, phase, boss, watch, t, data }
+   *   name: 'start' | 'phase' | 'press' | 'parry' | 'hit' | 'failed' | 'cleared' | 'won'
+   *   phase: 0 to 3 (the three levels, then the duck); boss: true on the duck.
+   *   watch: true when watch mode is playing, so those runs can be excluded.
+   */
+  function reportEvent(name, data) {
+    var detail = { prototype: 'pond-act', name: name, phase: s.stage, boss: !!STAGES[s.stage].boss, watch: opt.auto, t: Math.round(s.t), data: data || {} };
+    // A listener's mistake must never be able to break the game loop.
+    try { window.dispatchEvent(new CustomEvent('parry-prototype-event', { detail: detail })); } catch (e) { /* ignore */ }
+    try { if (typeof window.parryPrototypeTrack === 'function') window.parryPrototypeTrack(detail); } catch (e) { /* ignore */ }
+  }
+
+  var telemetry = window.createParryTelemetry?.('pond-act', '1.0.0', function () {
+    return {
+      showTimingRing: opt.ring, shakeEnabled: opt.shake, muted: opt.muted,
+      parryActiveMs: CFG.parryActiveMs, lateGraceMs: CFG.lateGraceMs,
+      parryCooldownMs: CFG.parryCooldownMs, perfectMs: CFG.perfectMs, playerHealth: CFG.hearts
+    };
+  }, { defer: true });
+
+  if (telemetry) {
+    document.getElementById('stats-notice').hidden = false;
+    window.addEventListener('parry-prototype-event', function (event) {
+      var detail = event.detail;
+      if (detail?.prototype !== 'pond-act') return;
+      try {
+        // Preserve the whole act as one session, including map visits and
+        // level retries. If Watch mode was used, discard even earlier batches.
+        if (detail.watch !== false) {
+          telemetry.discard();
+          return;
+        }
+        if (detail.name === 'start') telemetry.start();
+        else if (detail.name === 'press') {
+          telemetry.event('parryStart', { offset: detail.data.offset });
+          return;
+        } else if (detail.name === 'parry') telemetry.event('parried', { offset: detail.data.offset });
+        else if (detail.name === 'hit') telemetry.event('hit');
+        telemetry.event('pond', detail);
+        if (detail.name === 'won') telemetry.finish();
+      } catch (e) { /* A failed save cannot interrupt play. */ }
+    });
+  }
+
+  /* ---------------------------- sound ---------------------------------- */
+  // Synthesised beeps only, so there is no audio to license or credit.
+  var actx = null, master = null;
+  function ensureAudio() {
+    // Browsers only allow audio after a user gesture, so this is called from
+    // the first key or tap rather than at load.
+    if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    actx = new AC(); master = actx.createGain();
+    master.gain.value = opt.muted ? 0 : 0.5; master.connect(actx.destination);
+  }
+  /** One tone sliding from f0 to f1 Hz over `dur` seconds. */
+  function tone(type, f0, f1, dur, gain, delay) {
+    if (!actx) return;
+    var t0 = actx.currentTime + (delay || 0);
+    var o = actx.createOscillator(), g = actx.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, t0);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(gain, t0 + Math.min(0.02, dur / 4));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(master); o.start(t0); o.stop(t0 + dur + 0.05);
+  }
+  var sfx = {
+    parry: function (p, perfect) {
+      tone('square', 1900, 1500, 0.16, 0.12); tone('triangle', 2900, 2500, 0.28, 0.12);
+      if (perfect) tone('sine', 3900, 3900, 0.4, 0.09, 0.03);
+      if (p > 1.2) { tone('sine', 220 / p + 40, 30, 0.25 + p * 0.12, 0.5); tone('sawtooth', 160 / p + 30, 25, 0.2 + p * 0.1, 0.2); }
+    },
+    hit: function (p) { tone('sine', 170 / Math.sqrt(p), 40, 0.25 + p * 0.06, 0.5); tone('sawtooth', 95, 40, 0.16, 0.18); },
+    whiff: function () { tone('sine', 500, 300, 0.06, 0.07); },
+    locked: function () { tone('square', 140, 120, 0.04, 0.04); },
+    // Each kind gets its own cue at the start of its windup, because sound
+    // is a second way to learn a pattern. Stones and bread also "plink" on
+    // every skip, so the count (skip, skip, skip, NOW) can be heard.
+    windup: function (a) {
+      var d = a.windup / 1000, k = a.kind, i;
+      if (k === 'mosquito') tone('sawtooth', 640, 700, d * 0.9, 0.035);
+      else if (k === 'dragonfly') { tone('square', 180, 200, d * 0.55, 0.04); tone('triangle', 500, 1100, 0.12, 0.09, d * 0.6); }
+      else if (k === 'stone' || k === 'bread') { for (i = 1; i <= 3; i++) tone('triangle', k === 'stone' ? 700 + i * 120 : 420 + i * 80, 300, 0.09, 0.14, d * i / 4); }
+      else if (k === 'quack') { tone('sawtooth', 420, 300, 0.12, 0.16); tone('square', 380, 260, 0.1, 0.08, 0.02); }
+      else if (k === 'peck') tone('triangle', 300, 700, 0.1, 0.09);
+      else if (k === 'duck') { tone('sawtooth', 50, 180, d, 0.2); tone('sine', 700, 180, d * 0.6, 0.1, d * 0.38); }
+    },
+    stage: function () { tone('triangle', 392, 392, 0.12, 0.12); tone('triangle', 523, 523, 0.2, 0.12, 0.12); },
+    hop: function () { tone('sine', 300, 620, 0.12, 0.1); },
+    cleared: function () { [659, 784, 988].forEach(function (f, i) { tone('triangle', f, f, 0.16, 0.14, i * 0.08); }); },
+    failed: function () { [330, 262, 196].forEach(function (f, i) { tone('triangle', f, f, 0.3, 0.16, 0.3 + i * 0.16); }); },
+    won: function () { [523, 659, 784, 1047, 1319].forEach(function (f, i) { tone('triangle', f, f, 0.3, 0.16, 0.4 + i * 0.12); }); }
+  };
+
+  /* ---------------------------- helpers -------------------------------- */
+  function lerp(a, b, k) { return a + (b - a) * k; }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function ofKind(kind) { return s.attacks.filter(function (a) { return a.kind === kind; }); }
+  /** True while any attack of this kind is winding up. Used to pose the duck. */
+  function casting(kind) { return s.attacks.some(function (a) { return a.kind === kind && !a.outcome && s.t >= a.start; }); }
+  function say(line) { narrator.text = line; narrator.life = 1; }
+
+  /* ---------------------------- events --------------------------------- */
+  function burst(x, y, n, speed, color) {
+    for (var i = 0; i < n; i++) {
+      var ang = Math.random() * Math.PI * 2, v = speed * (0.3 + Math.random() * 0.7);
+      fx.sparks.push({ x: x, y: y, vx: Math.cos(ang) * v, vy: Math.sin(ang) * v - speed * 0.2, life: 1, color: color });
+    }
+  }
+  function popup(text, color, size) {
+    if (fx.popups.length > 2) fx.popups.shift();
+    fx.popups.push({ text: text, color: color, size: size || 26, life: 1 });
+  }
+
+  /** Puts the map on screen with the little frog standing at `from`. */
+  function openMap(from, sel) {
+    mapAt = performance.now();
+    map.from = { x: from.x, y: from.y }; map.sel = sel; map.t0 = mapAt + 350;
+    fx.popups.length = 0;
+  }
+  /** Moves the map highlight, and starts the frog hopping to that pad. */
+  function selectNode(i) {
+    if (i < 0 || i > s.unlocked || i === map.sel) return;
+    var p = mapFrog(performance.now());
+    map.from = { x: p.x, y: p.gy }; map.sel = i; map.t0 = performance.now();
+    sfx.hop();
+  }
+
+  function onEvent(name, d) {
+    var p = d.attack ? POWER[d.attack.kind] : 1;
+    if (name === 'map') {
+      openMap(START, 0);
+      say('Every parry god starts in a pond.');
+      reportEvent('start', {});
+    } else if (name === 'stage') {
+      fx.popups.length = 0; sfx.stage();
+      say(STAGES[d.index].line);
+      // 'phase' marks every attempt including retries, so drop-off per level
+      // can be measured.
+      reportEvent('phase', { name: STAGES[d.index].name, retries: s.stats.retries });
+    } else if (name === 'windup') {
+      sfx.windup(d.attack);
+    } else if (name === 'parryStart') {
+      reportEvent('press', { offset: d.offset });
+      sfx.whiff();
+    } else if (name === 'locked') {
+      sfx.locked();
+    } else if (name === 'parried') {
+      sfx.parry(p, d.perfect);
+      burst(T.x, T.y, Math.round(8 + p * 12), 220 + p * 150, '#ffe9a3');
+      for (var i = 0; i < Math.ceil(p); i++) fx.rings.push({ x: T.x, y: T.y, r: 10 + i * 14, vr: 500 + p * 260 + i * 120, life: 1, w: 2 + p });
+      fx.flash = Math.max(fx.flash, Math.min(0.9, 0.1 * p));
+      fx.shake = Math.max(fx.shake, 2 + p * 5);
+      popup(d.perfect ? 'PERFECT!' : 'PARRY!', d.perfect ? '#fff3b0' : '#ffffff', 20 + p * 8);
+      reportEvent('parry', { kind: d.attack.kind, offset: Math.round(d.offset), perfect: d.perfect });
+      if (d.attack.finisher) say('You parried a duck. The pond will talk about this.');
+    } else if (name === 'hit') {
+      sfx.hit(p);
+      burst(T.x - 20, T.y + 10, 12, 200, '#ff7a6b');
+      fx.hurt = 1; fx.shake = Math.max(fx.shake, 4 + p * 3);
+      popup(d.early ? 'TOO EARLY' : 'OUCH', '#ff8f80', 24);
+      reportEvent('hit', { kind: d.attack.kind, early: d.early, index: d.attack.index });
+    } else if (name === 'failed') {
+      failedAt = performance.now(); sfx.failed();
+      reportEvent('failed', { kind: d.attack.kind, index: d.attack.index });
+    } else if (name === 'cleared') {
+      sfx.cleared();
+      reportEvent('cleared', { name: STAGES[d.index].name });
+      // Back to the map: the frog stands on the pad it just cleared and the
+      // next pad is already highlighted, so one more press carries on.
+      openMap(NODES[d.index], Math.min(d.index + 1, STAGES.length - 1));
+      say(d.index === 2 ? 'That is every lesson. Something large is waiting.' : 'Learned. Onward.');
+    } else if (name === 'won') {
+      wonAt = performance.now(); sfx.won();
+      reportEvent('won', { runMs: Math.round(s.runMs), parries: s.stats.parries, perfects: s.stats.perfects, hits: s.stats.hits, retries: s.stats.retries });
+    }
+  }
+
+  /* ---------------------------- input ---------------------------------- */
+  /** Hops into the highlighted level, once the map has been up a moment. */
+  function enterSelected() {
+    // The delay stops a press aimed at a level's last attack from starting
+    // the next level before the player has seen the map.
+    if (s.mode !== 'map' || performance.now() - mapAt < 700) return;
+    run.enter(map.sel);
+  }
+  /** The one button. Starts, parries, retries or restarts depending on mode. */
+  function action() {
+    ensureAudio();
+    var now = performance.now();
+    if (s.mode === 'title') run.reset();
+    else if (s.mode === 'map') enterSelected();
+    else if (s.mode === 'playing') run.press(now - lastFrame);
+    // The short delays stop a press aimed at the attack that just landed
+    // from instantly dismissing the screen that explains what happened.
+    else if (s.mode === 'failed' && now - failedAt > 700) { s.stats.retries += 1; run.startStage(s.stage); }
+    else if (s.mode === 'won' && now - wonAt > 2500) run.reset();
+  }
+  /** Test tool: straight into level `i`, with everything unlocked. */
+  function jumpTo(i) { ensureAudio(); run.reset(); run.unlockAll(); run.startStage(i); }
+  /** Test tool: the map with every pad open. */
+  function jumpToMap() { ensureAudio(); run.reset(); run.unlockAll(); }
+  function setMuted(m) {
+    opt.muted = m; if (master) master.gain.value = m ? 0 : 0.5;
+    document.getElementById('mute').textContent = 'Sound: ' + (m ? 'off' : 'on');
+  }
+  window.addEventListener('keydown', function (e) {
+    if (e.repeat) return; // holding the key must not parry again
+    if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); action(); }
+    else if (e.key === 'r' || e.key === 'R') { ensureAudio(); run.reset(); }
+    else if (e.key === 'm' || e.key === 'M') setMuted(!opt.muted);
+    else if (s.mode === 'map') {
+      // Arrows only mean something on the map, so they cannot be hit by
+      // accident mid-fight.
+      if (e.key === 'ArrowRight') { e.preventDefault(); selectNode(map.sel + 1); }
+      else if (e.key === 'ArrowLeft') { e.preventDefault(); selectNode(map.sel - 1); }
+    }
+  });
+  canvas.addEventListener('pointerdown', function (e) {
+    e.preventDefault();
+    if (s.mode === 'map') {
+      // Convert the pointer to the 960 x 540 drawing space. A tap on another
+      // open pad moves there; a tap anywhere else is the one button, so the
+      // act can still be played with a single thumb.
+      var r = canvas.getBoundingClientRect();
+      var x = (e.clientX - r.left) / r.width * W, y = (e.clientY - r.top) / r.height * H;
+      ensureAudio();
+      for (var i = 0; i < NODES.length; i++) {
+        if (i !== map.sel && i <= s.unlocked && Math.hypot(x - NODES[i].x, y - NODES[i].y) < 46) { selectNode(i); return; }
+      }
+    }
+    action();
+  });
+  // blur() after each click so Space goes back to parrying instead of
+  // pressing the focused button again.
+  document.getElementById('restart').addEventListener('click', function (e) { ensureAudio(); run.reset(); e.currentTarget.blur(); });
+  document.getElementById('toMap').addEventListener('click', function (e) { jumpToMap(); e.currentTarget.blur(); });
+  document.getElementById('mute').addEventListener('click', function (e) { setMuted(!opt.muted); e.currentTarget.blur(); });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-stage]'), function (b) {
+    b.addEventListener('click', function () { jumpTo(Number(b.dataset.stage)); b.blur(); });
+  });
+  ['ring', 'shake', 'auto'].forEach(function (id) {
+    var el = document.getElementById(id);
+    el.addEventListener('change', function () {
+      opt[id] = el.checked;
+      // Discard immediately, even if Watch is unchecked again before the
+      // first automated input. Only the next act's start can open a new run.
+      if (id === 'auto' && opt.auto) telemetry?.discard();
+      el.blur();
+    });
+  });
+
+  /* ---------------------------- drawing -------------------------------- */
+  function fitCanvas() {
+    // Match the backing store to the displayed size so shapes and text stay
+    // sharp on high-density screens; all drawing still uses 960 x 540.
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = W * dpr; canvas.height = H * dpr;
+  }
+  window.addEventListener('resize', fitCanvas); fitCanvas();
+  function space(sx, sy) { var k = canvas.width / W; ctx.setTransform(k, 0, 0, k, (sx || 0) * k, (sy || 0) * k); }
+  function circle(x, y, r) { ctx.beginPath(); ctx.arc(x, y, Math.max(0, r), 0, Math.PI * 2); }
+  function oval(x, y, rx, ry) { ctx.beginPath(); ctx.ellipse(x, y, Math.max(0, rx), Math.max(0, ry), 0, 0, Math.PI * 2); }
+  function limb(x0, y0, x1, y1, width, color) {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+  }
+  function text(str, x, y, size, color, align, style) {
+    ctx.font = (style || '700') + ' ' + size + 'px system-ui, sans-serif'; ctx.textAlign = align || 'center';
+    ctx.lineWidth = Math.max(3, size / 7); ctx.strokeStyle = 'rgba(10,12,20,0.85)'; ctx.lineJoin = 'round';
+    ctx.strokeText(str, x, y); ctx.fillStyle = color; ctx.fillText(str, x, y);
+  }
+  /** A lily pad seen from above: a disc with a wedge cut out. */
+  function pad(x, y, r, color) {
+    ctx.fillStyle = color; ctx.beginPath(); ctx.moveTo(x, y); ctx.arc(x, y, r, -0.5, Math.PI * 2 - 1.0); ctx.closePath(); ctx.fill();
+  }
+
+  // Fixed reed positions so they do not flicker between frames.
+  var REEDS = [30, 58, 300, 330, 470, 540, 600, 690, 905, 935];
+
+  /** The side-on pond the levels are played in. */
+  function drawScene(sx, sy) {
+    space();
+    var boss = !!STAGES[s.stage].boss;
+    var g = ctx.createLinearGradient(0, 0, 0, GY);
+    // The duck's fight happens at sunset, the cheapest possible way to say
+    // "this one is different" without new scenery.
+    g.addColorStop(0, boss ? '#5a5fa8' : '#6ec3ee'); g.addColorStop(1, boss ? '#f6b27a' : '#d8f1e4');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = boss ? '#ffe9b0' : '#fff7c9'; circle(140, 90, 34); ctx.fill();
+    space(sx, sy);
+    // Far bank: a row of round trees.
+    ctx.fillStyle = boss ? '#3f6a52' : '#4f9a5a';
+    for (var x = -20; x < W + 60; x += 70) { circle(x, GY - 70 + (x % 140 ? 8 : 0), 56); ctx.fill(); }
+    ctx.fillStyle = boss ? '#345a46' : '#3f8349'; ctx.fillRect(-40, GY - 60, W + 80, 60);
+    // Water, with a few drifting highlights so it does not read as a floor.
+    ctx.fillStyle = boss ? '#3d6f96' : '#3f8fc0'; ctx.fillRect(-40, GY - 6, W + 80, H - GY + 46);
+    ctx.fillStyle = 'rgba(255,255,255,0.28)';
+    for (var i = 0; i < 12; i++) ctx.fillRect((i * 97 + s.t / 40) % (W + 40) - 20, GY + 10 + (i * 29) % 90, 26, 2);
+    REEDS.forEach(function (rx, n) {
+      limb(rx, GY + 4, rx + Math.sin(s.t / 700 + n) * 4, GY - 64 - (n % 3) * 14, 3, '#2f6b3a');
+      ctx.fillStyle = '#6b4a2b'; oval(rx + Math.sin(s.t / 700 + n) * 4, GY - 66 - (n % 3) * 14, 4, 11); ctx.fill();
+    });
+    // The pad the frog sits on.
+    ctx.fillStyle = '#2f7d3e'; oval(FX + 4, GY + 2, 62, 12); ctx.fill();
+    ctx.fillStyle = '#3f9a4e'; oval(FX + 4, GY, 58, 9); ctx.fill();
+  }
+
+  /**
+   * The hero: a frog with a small round shield, built from ovals. Drawn at
+   * the origin so the same shape serves the level (big) and the map (small).
+   * @param {boolean} parrying  Shield raised and glowing.
+   * @param {number} hurt       0 to 1; squashes and reddens the frog.
+   */
+  function frogShape(parrying, hurt) {
+    var skin = hurt > 0.5 ? '#e0705f' : '#5fbf4a', dark = hurt > 0.5 ? '#b5493b' : '#3f8f34';
+    ctx.fillStyle = dark; oval(-14, -8, 17, 9); ctx.fill();            // back leg
+    ctx.fillStyle = skin; oval(0, -24, 27, 23); ctx.fill();            // body
+    ctx.fillStyle = '#d9efb6'; oval(7, -17, 15, 14); ctx.fill();       // belly
+    ctx.fillStyle = dark; oval(16, -3, 12, 5); ctx.fill();             // front foot
+    [[2, -47], [20, -44]].forEach(function (e) {                       // eyes sit on top of the head
+      ctx.fillStyle = skin; circle(e[0], e[1], 10); ctx.fill();
+      ctx.fillStyle = '#fff'; circle(e[0] + 1, e[1] - 1, 6.5); ctx.fill();
+      ctx.fillStyle = '#1c2a18'; circle(e[0] + 3, e[1] - 1, 3); ctx.fill();
+    });
+    ctx.strokeStyle = '#2c5e25'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(14, -30, 9, 0.3, 2.0); ctx.stroke(); // mouth
+    var hx = parrying ? 34 : 30, hy = parrying ? -42 : -22;
+    limb(14, -24, hx, hy, 6, dark);
+    if (parrying) { ctx.fillStyle = 'rgba(255,240,170,0.5)'; circle(hx, hy, 21); ctx.fill(); }
+    ctx.fillStyle = '#8a5a2b'; circle(hx, hy, 14); ctx.fill();
+    ctx.fillStyle = '#c99a4e'; circle(hx, hy, 10); ctx.fill();
+    ctx.fillStyle = '#e9d9a8'; circle(hx, hy, 3.5); ctx.fill();
+  }
+  function drawFrog() {
+    var parrying = s.mode === 'playing' && s.t - s.pressAt < CFG.parryActiveMs;
+    ctx.save(); ctx.translate(FX, GY); ctx.scale(FS, FS * (1 - 0.3 * fx.hurt));
+    frogShape(parrying, fx.hurt);
+    ctx.restore();
+  }
+
+  /**
+   * The duck, facing left, drawn around the middle of its body. `open` opens
+   * the beak (quacking) and `headless` leaves the head off, because during a
+   * peck the head is drawn separately at the end of a stretching neck.
+   */
+  function duckShape(open, headless) {
+    ctx.fillStyle = '#f4f1e6'; oval(0, 0, 66, 40); ctx.fill();                                            // body
+    ctx.beginPath(); ctx.moveTo(50, -18); ctx.lineTo(92, -40); ctx.lineTo(62, 6); ctx.fill();              // tail
+    ctx.fillStyle = '#dcd8c8'; oval(12, 2, 36, 22); ctx.fill();                                            // wing
+    if (!headless) { limb(-40, -14, -52, -44, 22, '#f4f1e6'); duckHead(open); }
+  }
+  /** The duck's head, positioned relative to the body centre. */
+  function duckHead(open) {
+    ctx.save(); ctx.translate(-52, -52);
+    ctx.fillStyle = '#f4f1e6'; circle(0, 0, 25); ctx.fill();
+    ctx.fillStyle = '#f29a2e';
+    ctx.beginPath(); ctx.moveTo(-18, -6); ctx.lineTo(-52, open ? -10 : 0); ctx.lineTo(-18, 4); ctx.fill();
+    ctx.beginPath(); ctx.moveTo(-18, 2); ctx.lineTo(-48, open ? 16 : 4); ctx.lineTo(-18, 10); ctx.fill();
+    ctx.fillStyle = '#1c1c22'; circle(-8, -7, 4.5); ctx.fill();
+    // One angry eyebrow is the whole difference between a duck and a boss.
+    limb(-18, -12, -2, -18, 4, '#1c1c22');
+    ctx.restore();
+  }
+  function drawDuckAtRest() {
+    if (!STAGES[s.stage].boss) return;
+    var dive = ofKind('duck')[0];
+    // Once the duck itself is the attack, SPRITES.duck draws it instead.
+    if (dive && s.t >= dive.start) return;
+    var pecking = casting('peck');
+    ctx.save(); ctx.translate(DUCK.x, DUCK.y + Math.sin(s.t / 500) * 3);
+    duckShape(casting('quack'), pecking);
+    ctx.restore();
+    // Ripples under it, so it sits in the water rather than on it.
+    ctx.strokeStyle = 'rgba(255,255,255,0.45)'; ctx.lineWidth = 2; oval(DUCK.x, GY + 2, 84, 8); ctx.stroke();
+  }
+
+  /**
+   * Path of anything that skips across the water (stones, bread): three
+   * bounces on the surface at even beats, then a last hop up to the shield.
+   * The even beats are the whole lesson: skip, skip, skip, NOW.
+   */
+  function skipPath(p, x0) {
+    var q = Math.min(3.9999, p * 4), seg = Math.floor(q), u = q - seg;
+    var x = lerp(x0, T.x, p), arc = 4 * u * (1 - u);
+    // The last hop rises from the water to the shield; the earlier ones
+    // start and end on the water, getting lower as the stone loses energy.
+    var y = seg < 3 ? GY - 4 - arc * (110 - seg * 26) : lerp(GY - 4, T.y, u) - arc * 26;
+    return { x: x, y: y, alpha: 1, size: 1 };
+  }
+
+  /**
+   * Where an attack is, in screen pixels, `p` of the way through its windup
+   * (0 = just appeared, 1 = touching the shield). The shape of each path IS
+   * the attack's tell, so each kind differs.
+   * @returns {{x:number, y:number, alpha:number, size:number}}
+   */
+  function place(a, p) {
+    var u;
+    switch (a.kind) {
+      case 'mosquito':
+        // A steady drift with a wobble that settles as it closes in, so the
+        // last stretch is easy to judge. This is the very first thing a new
+        // player parries.
+        return { x: lerp(1000, T.x, p), y: T.y + Math.sin(p * 16) * 26 * (1 - p), alpha: 1, size: 1 };
+      case 'dragonfly':
+        // Hovers in place for the first 60%, then darts. The hover is the
+        // tell; the two of a pair hover at different heights so both can be
+        // seen at once.
+        if (p < 0.6) return { x: 700 + (a.lane ? 60 : 0) + Math.sin(s.t / 35 + a.n) * 3, y: T.y - 70 + (a.lane ? 56 : 0) + Math.sin(s.t / 160 + a.n) * 6, alpha: clamp01(p * 8), size: 1 };
+        u = Math.pow((p - 0.6) / 0.4, 1.6);
+        return { x: lerp(700 + (a.lane ? 60 : 0), T.x, u), y: lerp(T.y - 70 + (a.lane ? 56 : 0), T.y, u), alpha: 1, size: 1 };
+      case 'stone': return skipPath(p, 1010);
+      case 'bread': return skipPath(p, DUCKHEAD.x - 40);
+      case 'quack':
+        // A visible sound wave that crosses at a steady speed: the same
+        // judgement as a mosquito, which is the point.
+        return { x: lerp(DUCKHEAD.x - 50, T.x + 14, p), y: lerp(DUCKHEAD.y, T.y, p), alpha: 1, size: lerp(0.7, 1.25, p) };
+      case 'peck':
+        // The head draws back a little, then shoots out on a neck that is
+        // far too long. Same hover-then-dart shape as a dragonfly.
+        u = p < 0.55 ? -0.06 * Math.sin(p / 0.55 * Math.PI) : Math.pow((p - 0.55) / 0.45, 1.8);
+        return { x: lerp(DUCKHEAD.x, T.x + 50, u), y: lerp(DUCKHEAD.y, T.y + 2, u), alpha: 1, size: 1 };
+      case 'duck':
+        // Takes off and climbs for the first 40%, hangs for a beat, then
+        // comes down on the frog, growing as it nears.
+        if (p < 0.4) { u = p / 0.4; return { x: DUCK.x - 40 * u, y: lerp(DUCK.y, 90, u * u * (3 - 2 * u)), alpha: 1, size: 1, rot: -0.25 * u, flap: true }; }
+        u = Math.pow(clamp01((p - 0.5) / 0.5), 2.2);
+        return { x: lerp(DUCK.x - 40, T.x + 96, u), y: lerp(90, T.y - 62, u), alpha: 1, size: lerp(1, 1.7, u), rot: lerp(-0.25, -0.75, clamp01((p - 0.4) / 0.2)), flap: p < 0.5 };
+    }
+    return { x: T.x, y: T.y, alpha: 1, size: 1 };
+  }
+
+  /*
+   * What each attack looks like, drawn around (0, 0), which is the point
+   * that meets the shield. `p` is windup progress, for the few that animate.
+   */
+  var SPRITES = {
+    mosquito: function () {
+      var flap = Math.sin(s.t / 18) * 5;
+      ctx.fillStyle = 'rgba(255,255,255,0.7)'; oval(16, -12 + flap * 0.4, 12, 6); ctx.fill(); oval(24, -10 - flap * 0.4, 12, 6); ctx.fill();
+      ctx.fillStyle = '#3a3340'; oval(18, 0, 13, 7); ctx.fill(); circle(6, -1, 6); ctx.fill();
+      limb(2, 0, -10, 2, 2, '#3a3340');                                   // the pointy end is what meets the shield
+      limb(16, 6, 12, 16, 1.5, '#3a3340'); limb(22, 6, 24, 16, 1.5, '#3a3340');
+    },
+    dragonfly: function () {
+      var flap = Math.sin(s.t / 14) * 0.5;
+      ctx.fillStyle = 'rgba(220,245,255,0.75)';
+      [[-1, 1], [1, 1]].forEach(function (d) {
+        ctx.save(); ctx.translate(20, 0); ctx.rotate(d[0] * (1.0 + flap)); oval(0, -20, 6, 20); ctx.fill(); ctx.restore();
+      });
+      limb(6, 0, 62, 0, 5, '#2aa7a0');
+      ctx.fillStyle = '#1f7f86'; oval(14, 0, 12, 7); ctx.fill();
+      ctx.fillStyle = '#e8503a'; circle(2, -3, 5); ctx.fill(); circle(2, 4, 5); ctx.fill();
+    },
+    stone: function (a, p) {
+      ctx.save(); ctx.rotate(p * 18);
+      ctx.fillStyle = '#6f7684'; oval(0, 0, 17, 10); ctx.fill();
+      ctx.fillStyle = '#9aa1ae'; oval(-3, -3, 9, 4); ctx.fill();
+      ctx.restore();
+    },
+    bread: function (a, p) {
+      ctx.save(); ctx.rotate(p * 14);
+      ctx.fillStyle = '#b9772f'; ctx.beginPath(); ctx.ellipse(0, 0, 20, 14, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#f0d9a2'; ctx.beginPath(); ctx.ellipse(0, 1, 15, 9, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    },
+    quack: function () {
+      // Three arcs opening toward the frog, like a drawn sound effect.
+      ctx.strokeStyle = '#fff6c9'; ctx.lineCap = 'round';
+      for (var i = 0; i < 3; i++) { ctx.lineWidth = 5 - i; ctx.beginPath(); ctx.arc(34 + i * 4, 0, 26 + i * 14, Math.PI * 0.72, Math.PI * 1.28); ctx.stroke(); }
+      text('QUACK', 58, -34, 17, '#fff6c9');
+    },
+    peck: function () { ctx.translate(52 + 52, 52); duckHead(false); },
+    // Drawn with the beak, not the belly, at the contact point.
+    duck: function (a, p, st) {
+      ctx.translate(104, 52);
+      if (st && st.flap) { ctx.fillStyle = '#dcd8c8'; oval(14, -30 + Math.sin(s.t / 40) * 22, 30, 16); ctx.fill(); }
+      duckShape(true, false);
+    }
+  };
+
+  function drawAttacks() {
+    // Splash rings where a stone or a piece of bread touched the water, so
+    // each skip is a visible beat.
+    s.attacks.forEach(function (a) {
+      if ((a.kind !== 'stone' && a.kind !== 'bread') || a.outcome || s.t < a.start) return;
+      var p = (s.t - a.start) / a.windup, x0 = a.kind === 'stone' ? 1010 : DUCKHEAD.x - 40;
+      for (var k = 1; k <= 3; k++) {
+        var since = p - k / 4;
+        if (since < 0 || since > 0.16) continue;
+        ctx.globalAlpha = 1 - since / 0.16; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+        oval(lerp(x0, T.x, k / 4), GY - 2, 8 + since * 260, 2 + since * 40); ctx.stroke();
+        text(String(k), lerp(x0, T.x, k / 4), GY - 22 - since * 120, 20, '#fff');
+      }
+      ctx.globalAlpha = 1;
+    });
+    // Draw the soonest impact last, so the thing to parry next is on top.
+    for (var i = s.attacks.length - 1; i >= 0; i--) {
+      var a = s.attacks[i];
+      if (s.t < a.start) continue;
+      var st, rot = 0;
+      if (!a.outcome) {
+        st = place(a, clamp01((s.t - a.start) / a.windup)); rot = st.rot || 0;
+        st.p = clamp01((s.t - a.start) / a.windup);
+        // A peck's neck: from the duck's shoulders to wherever the head is.
+        if (a.kind === 'peck') limb(DUCK.x - 40, DUCK.y - 14 + Math.sin(s.t / 500) * 3, st.x + 52, st.y, 20, '#f4f1e6');
+      } else if (a.outcome === 'parried') {
+        // A parried peck just snaps back (the head stays on the duck); the
+        // rest are knocked away up and back, spinning, so the player sees
+        // the result. The duck's own dive is sent a long way.
+        if (a.kind === 'peck') continue;
+        var d = (s.t - a.doneAt) / 1000, end = place(a, 1);
+        if (d > (a.finisher ? 2.6 : 1.6)) continue;
+        st = { x: end.x + 640 * d, y: end.y - (a.finisher ? 520 : 620) * d + (a.finisher ? 120 : 700) * d * d, alpha: clamp01(1.4 - d * (a.finisher ? 0.5 : 1)), size: end.size * (a.finisher ? Math.max(0.2, 1 - d * 0.4) : 1), p: 1 };
+        rot = d * 12;
+      } else continue; // a hit: the red burst on the frog says enough
+      if (st.alpha <= 0) continue;
+      ctx.save(); ctx.globalAlpha = st.alpha; ctx.translate(st.x, st.y); ctx.rotate(rot); ctx.scale(st.size, st.size);
+      SPRITES[a.kind](a, st.p, st);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * One shrinking ring per attack that is about to land; it reaches the
+   * solid circle at impact. Limited to the next three so the cue does not
+   * turn into noise. Optional, so the team can try reading the attacks
+   * themselves with it off.
+   */
+  function drawRings() {
+    if (!opt.ring || s.mode !== 'playing') return;
+    var base = 28, shown = 0;
+    for (var i = s.next; i < s.attacks.length && shown < 3; i++) {
+      var a = s.attacks[i], left = a.at - s.t;
+      // A ring is visible for at most 900 ms, so slow attacks do not hang a
+      // ring on screen for seconds before it matters.
+      var lead = Math.min(a.windup, 900);
+      if (left > lead) continue;
+      shown += 1;
+      var r = base + Math.max(0, left) / lead * 70;
+      var hot = left <= CFG.parryActiveMs;
+      ctx.strokeStyle = hot ? '#fff2a8' : 'rgba(255,255,255,0.7)'; ctx.lineWidth = hot ? 4 : 2;
+      circle(T.x, T.y, r); ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1.5; circle(T.x, T.y, base); ctx.stroke();
+  }
+
+  /* ---------------------------- the map -------------------------------- */
+  /**
+   * Where the little frog is on the map right now. It hops in an arc from
+   * `map.from` to the selected pad; `gy` is its ground position (for the
+   * shadow) and `y` includes the height of the hop.
+   */
+  function mapFrog(now) {
+    var to = NODES[map.sel], k = clamp01((now - map.t0) / HOP_MS);
+    var e = k * k * (3 - 2 * k);
+    var gx = lerp(map.from.x, to.x, e), gy = lerp(map.from.y, to.y, e);
+    return { x: gx, gy: gy, y: gy - Math.sin(k * Math.PI) * 46, landed: k >= 1 };
+  }
+
+  function drawMap(now) {
+    space();
+    // Grass, then the pond as one big soft shape. Seen from above, unlike
+    // the levels, so it reads as "where am I" rather than "what do I parry".
+    ctx.fillStyle = '#5aa653'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#4f9a4c';
+    for (var i = 0; i < 40; i++) { circle((i * 131) % W, (i * 89) % H, 14 + (i % 4) * 6); ctx.fill(); }
+    ctx.fillStyle = '#2f7fb3'; oval(470, 340, 420, 150); ctx.fill();
+    ctx.fillStyle = '#3f94c8'; oval(470, 334, 404, 138); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.25)';
+    for (i = 0; i < 14; i++) ctx.fillRect(120 + (i * 53 + now / 60) % 700, 250 + (i * 37) % 170, 22, 2);
+    // Decorative pads and reeds that are not part of the path.
+    [[170, 430], [330, 250], [520, 440], [690, 250], [860, 400]].forEach(function (d) { pad(d[0], d[1], 16, '#3d8f49'); });
+
+    // The path: dots from the shore to each pad in turn, then off toward
+    // the next act, which does not exist yet and says so.
+    var pts = [START].concat(NODES, [{ x: 930, y: 250 }]);
+    for (i = 0; i < pts.length - 1; i++) {
+      var open = i <= s.unlocked;  // the stretch leading to an open pad is lit
+      for (var k = 1; k < 7; k++) {
+        ctx.fillStyle = i === pts.length - 2 ? 'rgba(255,255,255,0.3)' : open ? '#fff6c9' : 'rgba(255,255,255,0.4)';
+        circle(lerp(pts[i].x, pts[i + 1].x, k / 7), lerp(pts[i].y, pts[i + 1].y, k / 7) + Math.sin(k / 7 * Math.PI) * -10, 4); ctx.fill();
+      }
+    }
+    text('Act II (not built)', 930, 226, 13, '#e8ecf5', 'right', '500');
+    text('START', START.x, START.y + 34, 13, '#e8ecf5');
+    ctx.fillStyle = '#c9b27a'; oval(START.x, START.y + 6, 30, 10); ctx.fill();
+
+    NODES.forEach(function (n, idx) {
+      var def = STAGES[idx], isOpen = idx <= s.unlocked, done = idx < s.unlocked, sel = idx === map.sel;
+      var r = def.boss ? 44 : 34;
+      if (sel) { ctx.strokeStyle = '#fff2a8'; ctx.lineWidth = 4; circle(n.x, n.y, r + 8 + Math.sin(now / 200) * 2); ctx.stroke(); }
+      pad(n.x, n.y, r, isOpen ? '#3fa34f' : '#3c6f58');
+      pad(n.x, n.y, r - 7, isOpen ? '#58bf63' : '#4a8068');
+      if (def.boss) {
+        // A small duck on the last pad, in place of a generic boss marker.
+        ctx.save(); ctx.globalAlpha = isOpen ? 1 : 0.55; ctx.translate(n.x + 26, n.y - 50); ctx.scale(0.42, 0.42); duckShape(false, false); ctx.restore();
+      }
+      // A flower marks a cleared pad: shape, not just colour.
+      if (done) {
+        ctx.fillStyle = '#ffd9ec'; for (var q = 0; q < 5; q++) { circle(n.x + r - 8 + Math.cos(q * 1.257) * 7, n.y - r + 8 + Math.sin(q * 1.257) * 7, 5); ctx.fill(); }
+        ctx.fillStyle = '#f2c14e'; circle(n.x + r - 8, n.y - r + 8, 4); ctx.fill();
+      }
+      text(def.boss ? 'BOSS: ' + def.name : (idx + 1) + '. ' + def.name, n.x, n.y + r + 24, 15, isOpen ? '#fff' : '#c4cbd8');
+      text(def.boss ? 'mixes all three' : 'teaches ' + def.teaches, n.x, n.y + r + 43, 13, isOpen ? '#fff2a8' : '#aab1c2', 'center', '500');
+    });
+
+    // The little frog, with a shadow that stays on the ground during a hop.
+    var f = mapFrog(now);
+    ctx.fillStyle = 'rgba(0,0,0,0.22)'; oval(f.x, f.gy + 4, 18, 6); ctx.fill();
+    ctx.save(); ctx.translate(f.x - 4, f.y + 6); ctx.scale(0.7, 0.7); frogShape(false, 0); ctx.restore();
+
+    text('ACT I: THE POND', W / 2, 58, 40, '#fff');
+    text('Three lessons, then something that uses all of them.', W / 2, 90, 17, '#e8ecf5', 'center', '500');
+    var def = STAGES[map.sel];
+    if (now - mapAt > 700) {
+      text('SPACE, click or tap: ' + (def.boss ? 'face ' : 'hop into ') + def.name.toLowerCase(), W / 2, 136, 21, '#fff2a8');
+      if (s.unlocked > 0) text('Arrow keys or a click on a pad: replay an earlier one', W / 2, 162, 14, '#e8ecf5', 'center', '500');
+    }
+    if (opt.auto) text('WATCH MODE', W - 20, 30, 12, '#fff2a8', 'right');
+  }
+
+  function drawNarrator() {
+    // A voiced narrator was suggested; this is where it would speak. Shown as
+    // a caption so the idea can be judged without audio.
+    if (narrator.life > 0 && s.mode !== 'failed') {
+      ctx.globalAlpha = clamp01(narrator.life * 4);
+      text('\u201c' + narrator.text + '\u201d', W / 2, H - 22, 18, '#e8ecf5', 'center', 'italic 500');
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawHud() {
+    space();
+    var def = STAGES[s.stage];
+    // Hearts use a shape change (filled or hollow) as well as colour.
+    for (var i = 0; i < s.maxHearts; i++) {
+      ctx.fillStyle = '#ff6b6b'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      circle(28 + i * 26, 28, 9); if (i < s.hearts) ctx.fill(); ctx.stroke();
+    }
+    // One pip per attack. They are spaced by TIME, not evenly, so the row
+    // is a picture of the pattern: three clumps, each tighter than the last.
+    var first = s.attacks[0].at, span = Math.max(1, s.attacks[s.attacks.length - 1].at - first);
+    s.attacks.forEach(function (a) {
+      var x = 210 + (a.at - first) / span * 370;
+      ctx.fillStyle = a.outcome === 'parried' ? '#ffe28a' : a.outcome === 'hit' ? '#ff6b6b' : 'rgba(255,255,255,0.45)';
+      // Finishers are square so "this one matters" does not depend on colour.
+      if (a.finisher) ctx.fillRect(x - 6, 20, 12, 12); else { circle(x, 26, 3.5); ctx.fill(); }
+    });
+    if (s.mode === 'playing') { var nx = 210 + clamp01((s.t - first) / span) * 370; ctx.fillStyle = '#fff'; ctx.fillRect(nx - 1, 14, 2, 24); }
+    // Four blocks: where this stage sits on the act's path.
+    for (var b = 0; b < STAGES.length; b++) {
+      ctx.fillStyle = b < s.stage ? '#ffe28a' : b === s.stage ? '#fff' : 'rgba(255,255,255,0.3)';
+      ctx.fillRect(W - 20 - (STAGES.length - b) * 20, 44, 15, 6);
+    }
+    text('Act I: The Pond', W - 20, 34, 15, '#fff', 'right');
+    text(def.boss ? 'Boss: ' + def.name : 'Level ' + (s.stage + 1) + ' of 3: ' + def.name, W - 20, 72, 14, '#ffe28a', 'right');
+    if (opt.auto) text('WATCH MODE', W - 20, 92, 12, '#fff2a8', 'right');
+
+    // Title card during the quiet opening of each stage. It names the one
+    // thing the level teaches, so the player knows what to look for.
+    if (s.mode === 'playing' && s.t < 2900) {
+      ctx.globalAlpha = clamp01(s.t / 200) * clamp01((2900 - s.t) / 500);
+      text(def.boss ? 'BOSS' : 'LEVEL ' + (s.stage + 1) + ': LEARN ' + def.teaches.toUpperCase(), W / 2, 128, 22, '#fff2a8');
+      text(def.name, W / 2, 186, 56, '#fff');
+      text(def.pattern, W / 2, 222, 22, '#ffe28a');
+      if (s.stage === 0) text('Press when the ring closes on your shield', W / 2, 256, 17, '#e8ecf5', 'center', '500');
+      ctx.globalAlpha = 1;
+    } else if (s.mode === 'playing') {
+      text(def.pattern, W / 2, 60, 14, '#f2f4f8', 'center', '500');
+    }
+
+    fx.popups.forEach(function (p, n) {
+      ctx.globalAlpha = clamp01(p.life * 2);
+      text(p.text, T.x + 60, T.y - 90 - (1 - p.life) * 50 - n * 4, Math.min(p.size, 52), p.color);
+      ctx.globalAlpha = 1;
+    });
+    drawNarrator();
+
+    if (s.mode === 'failed') {
+      ctx.fillStyle = 'rgba(10,12,20,0.6)'; ctx.fillRect(0, 0, W, H);
+      var a = s.attacks[s.next - 1];
+      text(a && a.kind === 'duck' ? 'Sat on. By a duck.' : 'Out of hearts.', W / 2, 220, 44, '#fff');
+      text('Press SPACE, click or tap to retry ' + def.name.toLowerCase(), W / 2, 270, 22, '#fff2a8');
+      text('Remember: ' + def.pattern, W / 2, 306, 17, '#cfd4e0', 'center', '500');
+    }
+    if (s.mode === 'won') {
+      var since = performance.now() - wonAt;
+      ctx.fillStyle = 'rgba(10,12,20,' + 0.5 * clamp01(since / 600) + ')'; ctx.fillRect(0, 0, W, H);
+      ctx.globalAlpha = clamp01(since / 600);
+      text('ACT I CLEARED', W / 2, 180, 56, '#fff2a8');
+      var sec = Math.round(s.runMs / 1000);
+      text(s.stats.parries + ' parries, ' + s.stats.perfects + ' perfect, ' + s.stats.hits + ' hits, ' + s.stats.retries + ' retries, ' +
+        Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2), W / 2, 226, 19, '#fff');
+      text('The pond is safe. The path goes on to bigger things. Parry God: pending.', W / 2, 262, 17, '#cfd4e0', 'center', '500');
+      if (since > 2500) text('Press SPACE, click or tap to go again', W / 2, 310, 22, '#e8ecf5');
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawTitle(now) {
+    drawMap(now);
+    ctx.fillStyle = 'rgba(10,12,20,0.66)'; ctx.fillRect(0, 0, W, H);
+    text('ACT I: THE POND', W / 2, 170, 58, '#fff');
+    text('Throwaway test: short levels that each teach one pattern, then a boss that mixes them.', W / 2, 212, 18, '#e8ecf5');
+    text('Mosquitoes, dragonflies, skipping stones, and then a duck.', W / 2, 240, 17, '#cfd4e0', 'center', '500');
+    text('Press SPACE, click or tap to start', W / 2, 300, 26, '#fff2a8');
+  }
+
+  function drawFx(sx, sy) {
+    space(sx, sy);
+    fx.rings.forEach(function (r) {
+      ctx.globalAlpha = r.life; ctx.strokeStyle = '#fff6c9'; ctx.lineWidth = r.w * r.life + 1; circle(r.x, r.y, r.r); ctx.stroke();
+    });
+    fx.sparks.forEach(function (p) { ctx.globalAlpha = p.life; ctx.fillStyle = p.color; ctx.fillRect(p.x - 2, p.y - 2, 4, 4); });
+    ctx.globalAlpha = 1;
+    if (fx.flash > 0.01) { space(); ctx.fillStyle = 'rgba(255,255,255,' + fx.flash + ')'; ctx.fillRect(0, 0, W, H); }
+  }
+
+  /* ---------------------------- frame loop ----------------------------- */
+  function frame(now) {
+    // Cap the step so returning to a background tab does not fast-forward
+    // through several attacks at once.
+    var dt = Math.min(100, now - lastFrame);
+
+    // Watch mode presses a few ms before each impact. It goes through the
+    // same press() as a player, so it shows exactly what a clean run looks
+    // like and doubles as a check that every attack can be parried. On the
+    // map it waits long enough for the hop to be seen, then goes in.
+    if (opt.auto && s.mode === 'playing') {
+      var a = s.attacks[s.next];
+      if (a && !a.graced && a.at - s.t <= dt + 1) run.press(Math.max(0, a.at - s.t - 5));
+    } else if (opt.auto && s.mode === 'map' && now - mapAt > 2200) run.enter(map.sel);
+    run.update(dt);
+    lastFrame = now;
+
+    // Effects run on real time so they keep moving through hit-stop.
+    var ds = dt / 1000;
+    fx.sparks.forEach(function (p) { p.x += p.vx * ds; p.y += p.vy * ds; p.vy += 900 * ds; p.life -= ds * 1.6; });
+    fx.rings.forEach(function (r) { r.r += r.vr * ds; r.life -= ds * 1.5; });
+    fx.popups.forEach(function (p) { p.life -= ds * 1.3; });
+    fx.sparks = fx.sparks.filter(function (p) { return p.life > 0; });
+    fx.rings = fx.rings.filter(function (r) { return r.life > 0; });
+    fx.popups = fx.popups.filter(function (p) { return p.life > 0; });
+    fx.flash *= Math.exp(-dt / 140); fx.shake *= Math.exp(-dt / 160); fx.hurt = Math.max(0, fx.hurt - ds * 3);
+    // A narrator line stays up about five seconds.
+    narrator.life = Math.max(0, narrator.life - ds / 5);
+
+    if (s.mode === 'title') drawTitle(now);
+    else if (s.mode === 'map') { drawMap(now); drawNarrator(); }
+    else {
+      var sh = opt.shake ? fx.shake : 0;
+      var sx = (Math.random() - 0.5) * 2 * sh, sy = (Math.random() - 0.5) * 2 * sh;
+      drawScene(sx, sy);
+      space(sx, sy);
+      drawDuckAtRest(); drawFrog(); drawAttacks(); drawRings();
+      drawFx(sx, sy); drawHud();
+    }
+    requestAnimationFrame(frame);
+  }
+
+  // Test hook: lets an automated check read the state. Not used by the game.
+  window.__pondAct = { run: run, opt: opt, map: map, jumpTo: jumpTo, jumpToMap: jumpToMap };
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
