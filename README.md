@@ -2,7 +2,7 @@
 
 **One button. Infinite absurdity.**
 
-A rhythm-inspired action game where your only ability is to parry. 
+A rhythm-inspired action game where your only ability is to parry.
 Start by deflecting a sword. Eventually, you're parrying the moon.
 
 ## 🎮 The Concept
@@ -16,7 +16,7 @@ Time your parries against increasingly ridiculous attacks.
 - The sun itself
 - Death
 
-Each successful parry delivers satisfying sound, hit-stop, screen shake, 
+Each successful parry delivers satisfying sound, hit-stop, screen shake,
 and spectacular effects.
 
 ## 🏆 Game Jam
@@ -28,6 +28,8 @@ Built for Asmongold’s $100,000 AI Game Jam 2027.
 - **Finals:** February 1
 
 [Official Game Jam](https://joinaigamejam.com/)
+
+See the [Game Design Document](docs/GAME_DESIGN.md) for proposed mechanics and open team decisions.
 
 ## 🛠️ Development Roadmap
 
@@ -49,6 +51,7 @@ We use GitHub Issues and Projects to track tasks.
 Backlog → Ready → In Progress → Review → Done
 
 ### Task Labels
+
 - `gameplay`
 - `art`
 - `audio`
