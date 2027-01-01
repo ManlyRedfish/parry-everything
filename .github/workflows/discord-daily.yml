@@ -1,0 +1,48 @@
+# Posts one short check-in to the team's Discord channel each day at noon Eastern.
+# It runs here, not on someone's computer, so it works when everyone is offline.
+# Setup and the off switch are in tools/discord-daily/README.md.
+name: Daily Discord check-in
+
+on:
+  schedule:
+    # 12:03, not 12:00: GitHub says runs at the start of an hour are the most
+    # likely to be delayed or dropped. The timezone keeps it at noon if the
+    # clocks change. Scheduled runs only happen from the default branch.
+    - cron: "3 12 * * *"
+      timezone: "America/New_York"
+  workflow_dispatch:
+    inputs:
+      send:
+        # Off by default, so pressing "Run workflow" out of curiosity is safe.
+        description: "Really post to Discord (leave off to only preview it here)"
+        type: boolean
+        default: false
+
+# The bot only ever reads, so a mistake in it cannot change the repo.
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+
+jobs:
+  check-in:
+    # Forks inherit this file. Without this they would fail or post for themselves.
+    if: github.repository == 'ManlyRedfish/parry-everything'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # The script is the only file needed, so skip downloading the game assets.
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: tools/discord-daily
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - run: node tools/discord-daily/post.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          # Anyone holding this URL can post in the channel, and this repo is
+          # public, so it lives only in the repository's encrypted secrets.
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          SEND: ${{ github.event_name == 'schedule' || inputs.send }}
