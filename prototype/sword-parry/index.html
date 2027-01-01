@@ -1,0 +1,995 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parry Everything: throwaway sword parry prototype</title>
+<meta name="claude:search" content="A small browser game prototype for testing parry timing. An enemy winds up a sword swing and the player presses Space, clicks or taps to parry just as it lands. Plain coloured shapes on a dark arena, with sliders underneath to tune the parry window, windup, cooldown, health and feedback. A one-button timing or reaction test.">
+<!--
+  THROWAWAY PROTOTYPE. This file exists so the team can feel one sword parry
+  and argue about timing with real numbers. It does not choose the engine,
+  the art style or the failure rules. Everything is in one dependency-free
+  HTML file on purpose: anyone can double-click it, and it can be deleted
+  without touching anything else once an engine is chosen.
+
+  Layout of this file:
+    1. <style>            page layout only
+    2. core script   timing rules with no browser APIs (tested by
+                     test-timing.mjs, which extracts the block by its id)
+    3. shell script  input, drawing, sound, tuning panel
+-->
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; padding: 16px; background: #0d0f16; color: #e8ecf4;
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 960px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.lead { margin: 0 0 12px; color: #aab1c4; }
+  canvas {
+    display: block; width: 100%; height: auto; aspect-ratio: 16 / 9;
+    background: #14161f; border-radius: 8px; cursor: pointer;
+    /* Stops mobile browsers from scrolling or zooming when the canvas is
+       tapped to parry, which would add input delay. */
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+  button {
+    font: inherit; color: inherit; background: #262b3b; border: 1px solid #3a4157;
+    border-radius: 6px; padding: 6px 12px; cursor: pointer;
+  }
+  button:hover { background: #30374b; }
+  .hint { color: #aab1c4; font-size: 13px; }
+  h2 { font-size: 15px; margin: 18px 0 6px; }
+  #log { margin: 0; padding-left: 20px; min-height: 5.8em; font-size: 14px; }
+  #log li { margin: 1px 0; }
+  .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+  fieldset { border: 1px solid #2d3346; border-radius: 8px; padding: 8px 12px 10px; margin: 0; }
+  legend { padding: 0 6px; color: #ffd84d; font-weight: 600; }
+  .row { display: grid; grid-template-columns: 1fr 74px; gap: 2px 8px; align-items: center; margin: 8px 0 0; }
+  .row label { font-size: 14px; }
+  .row output { text-align: right; font-variant-numeric: tabular-nums; }
+  .row input[type=range] { grid-column: 1 / 3; width: 100%; margin: 0; }
+  .row input[type=checkbox] { justify-self: end; width: 18px; height: 18px; }
+  .row .hint { grid-column: 1 / 3; }
+  textarea {
+    width: 100%; box-sizing: border-box; height: 5.5em; margin-top: 6px;
+    background: #14161f; color: #c9d0e2; border: 1px solid #2d3346; border-radius: 6px;
+    font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Parry Everything: sword parry prototype</h1>
+  <p class="lead">Throwaway build for feeling out the timing. Press <b>Space</b>, <b>left click</b> or <b>tap</b> the arena to parry just as the sword lands. <b>R</b> restarts, <b>M</b> mutes.</p>
+
+  <canvas id="game" width="960" height="540" aria-label="Game arena. Press Space or click to parry."></canvas>
+
+  <div class="bar">
+    <button id="restart" type="button">Restart (R)</button>
+    <button id="mute" type="button">Mute (M)</button>
+    <span class="hint" id="tally"></span>
+  </div>
+
+  <h2>Last attempts</h2>
+  <ol id="log" reversed></ol>
+
+  <h2>Tuning</h2>
+  <p class="hint">Sliders apply straight away and are remembered in this browser. Health and parries-to-win apply from the next restart. All times are in milliseconds (1000 ms = 1 second).</p>
+  <div class="groups" id="groups"></div>
+  <div class="bar">
+    <button id="reset" type="button">Reset to defaults</button>
+    <span class="hint">Found values that feel good? Copy the text below into an issue so the team can try the same settings.</span>
+  </div>
+  <textarea id="settings" readonly aria-label="Current settings as JSON"></textarea>
+</main>
+
+<script id="core">
+/* ==========================================================================
+ * CORE TIMING RULES
+ *
+ * Why this is separate from the drawing code: issues #3 and #4 require that
+ * early, on-time and late presses behave the same at any frame rate. The only
+ * way to be sure of that is to keep every rule here as plain arithmetic on a
+ * simulated clock, with no canvas, no audio and no requestAnimationFrame, and
+ * then run the same inputs at different step sizes (see test-timing.mjs).
+ *
+ * The key idea: nothing is judged "per frame". An attack stores the exact
+ * simulated time its blade lands (impactAt), a press stores the exact
+ * simulated time it happened (pressAt), and a parry succeeds when
+ *
+ *     impactAt - parryActiveMs  <=  pressAt  <=  impactAt + lateGraceMs
+ *
+ * A slow frame can delay WHEN we notice the result, but not WHAT it is.
+ * ======================================================================== */
+(function () {
+  'use strict';
+
+  /**
+   * Default tuning values. Every time is in milliseconds.
+   * None of these are agreed by the team; they are starting points chosen to
+   * feel fair to a first-time player so the discussion can start from "too
+   * easy" rather than "impossible". The tuning panel edits a copy of these.
+   */
+  var DEFAULTS = {
+    // --- Attack -----------------------------------------------------------
+    // Time from the enemy starting to raise the sword until the blade lands.
+    // Longer = easier to read. Under ~400 ms is close to pure reaction time.
+    windupMs: 900,
+    // Each windup is lengthened or shortened by a random amount up to this,
+    // so the player has to watch the sword instead of learning one rhythm.
+    // 0 makes every attack identical (useful when comparing parry windows).
+    windupJitterMs: 150,
+    // How long the final downward swing takes on screen. Purely visual: it
+    // is the last part of the windup, not extra time. Short = snappy and
+    // harder to read, long = floaty but clear.
+    swingMs: 160,
+    // Calm gap between attacks, plus or minus the jitter.
+    idleMs: 900,
+    idleJitterMs: 300,
+    // How long the enemy takes to reset after landing a hit.
+    recoveryMs: 500,
+    // How long the enemy reels after being parried. Longer = bigger reward
+    // and a slower encounter.
+    staggerMs: 800,
+
+    // --- Parry ------------------------------------------------------------
+    // One press protects the player for this long. The press must come at
+    // most this long BEFORE impact. This is the main difficulty dial.
+    parryActiveMs: 160,
+    // A press this soon AFTER impact still counts. Screens and keyboards add
+    // a few frames of delay, so a small grace makes "I swear I pressed it"
+    // moments rarer. 0 means the press must strictly come first. The hit is
+    // held back by this long while we wait, so keep it small.
+    lateGraceMs: 40,
+    // After the active window closes, presses are ignored for this long.
+    // This is what stops mashing from working, and it is also the cost of
+    // pressing too early: the player is stuck watching the sword come down.
+    parryCooldownMs: 350,
+    // A press within this distance of the exact impact is labelled PERFECT.
+    // It changes nothing else yet; whether perfects earn a bonus is an open
+    // question in the design document.
+    perfectMs: 50,
+
+    // --- What a miss costs, and how the encounter ends --------------------
+    // Hits the player can take. 1 means any miss ends the run, which is the
+    // "restart on failure" option from the design document.
+    playerHealth: 3,
+    // Successful parries needed to beat the enemy.
+    parriesToWin: 5,
+
+    // --- Feel and accessibility -------------------------------------------
+    // The whole game freezes for this long on a parry or a hit. The pause is
+    // what makes an impact feel heavy. 0 turns it off.
+    hitStopMs: 90,
+    hitStopOnHitMs: 50,
+    // 0 to 1. Shell-only: strength of screen shake. 0 disables it.
+    screenShake: 1,
+    // 0 to 1. Shell-only: master volume.
+    volume: 0.5,
+    // Shell-only: the closing ring around the player. Turn it off to test
+    // whether the sword animation alone is readable.
+    showTimingRing: true,
+    // Shell-only: a developer bar showing the parry window and the press.
+    showTimingBar: false
+  };
+
+  /**
+   * Creates one encounter.
+   *
+   * @param {object} cfg  Tuning values (same shape as DEFAULTS). Read every
+   *                      time they are needed, so edits apply immediately.
+   * @param {object} [opts]
+   * @param {function(string, object)} [opts.onEvent]  Called with an event
+   *        name and details: 'windup', 'parryStart', 'locked', 'parried',
+   *        'hit', 'late', 'won', 'lost'. The shell uses these for sound,
+   *        effects and the attempt log. The core never depends on them.
+   * @param {function(): number} [opts.rng]  Returns 0..1. Tests pass a fixed
+   *        function so jitter is repeatable.
+   * @returns {{state: object, start: function, update: function, press: function}}
+   */
+  function createGame(cfg, opts) {
+    opts = opts || {};
+    var emit = opts.onEvent || function () {};
+    var rng = opts.rng || Math.random;
+
+    // All mutable state lives here so the shell can read it for drawing.
+    var s = {
+      t: 0,                 // simulated clock in ms; frozen during hit-stop
+      mode: 'ready',        // 'ready' | 'playing' | 'won' | 'lost'
+      // Shown on the title screen before start() sets the real value.
+      health: Math.max(1, Math.round(cfg.playerHealth)),
+      parries: 0,
+      hitStopLeft: 0,       // real ms of freeze still to serve
+      attack: {
+        phase: 'idle',      // 'idle' | 'windup' | 'grace' | 'recovery'
+        phaseStart: 0,      // simulated time the current phase began
+        phaseEnd: 0,        // when idle/recovery finishes
+        windupStart: 0,     // kept after the attack resolves for the debug bar
+        impactAt: 0,        // exact simulated time the blade lands
+        outcome: null,      // 'parried' | 'hit' for the latest resolved attack
+        count: 0
+      },
+      parry: {
+        pressAt: -Infinity,     // simulated time of the last accepted press
+        lockedUntil: -Infinity  // presses before this time are ignored
+      },
+      // Lets a press just after a hit be reported as "late by N ms".
+      lastHit: null
+    };
+
+    /** base plus or minus up to `spread`, never below `floor`. */
+    function jitter(base, spread, floor) {
+      return Math.max(floor, base + (rng() * 2 - 1) * spread);
+    }
+
+    /** Resets everything and begins the first calm gap. */
+    function start() {
+      s.t = 0;
+      s.mode = 'playing';
+      // Whole numbers of at least 1, so a half-set slider cannot produce an
+      // encounter that is already over.
+      s.health = Math.max(1, Math.round(cfg.playerHealth));
+      s.parries = 0;
+      s.hitStopLeft = 0;
+      s.lastHit = null;
+      s.parry.pressAt = -Infinity;
+      s.parry.lockedUntil = -Infinity;
+      var a = s.attack;
+      a.phase = 'idle'; a.phaseStart = 0; a.phaseEnd = cfg.idleMs;
+      a.windupStart = 0; a.impactAt = 0; a.outcome = null; a.count = 0;
+    }
+
+    /** The one rule that decides a parry. See the header comment. */
+    function pressCoversImpact() {
+      var p = s.parry.pressAt, a = s.attack;
+      return p >= a.impactAt - cfg.parryActiveMs && p <= a.impactAt + cfg.lateGraceMs;
+    }
+
+    function resolveParry() {
+      var a = s.attack;
+      // Negative = pressed before impact, positive = pressed after it.
+      var offset = s.parry.pressAt - a.impactAt;
+      s.parries += 1;
+      s.hitStopLeft = cfg.hitStopMs;
+      a.phase = 'recovery'; a.outcome = 'parried';
+      a.phaseStart = s.t; a.phaseEnd = s.t + cfg.staggerMs;
+      // A clean parry clears the cooldown. Without this, a success would
+      // leave the player locked out exactly like a whiff, which punishes
+      // the right answer and would break fast follow-up attacks later.
+      s.parry.lockedUntil = s.t;
+      emit('parried', { offset: offset, perfect: Math.abs(offset) <= cfg.perfectMs, index: a.count });
+      if (s.parries >= Math.max(1, Math.round(cfg.parriesToWin))) {
+        s.mode = 'won';
+        emit('won', {});
+      }
+    }
+
+    function resolveHit() {
+      var a = s.attack;
+      // Only a press made during this attack is worth reporting; a press
+      // from the calm gap before it tells the player nothing.
+      var pressed = s.parry.pressAt >= a.windupStart;
+      var offset = pressed ? s.parry.pressAt - a.impactAt : null;
+      s.health -= 1;
+      s.hitStopLeft = cfg.hitStopOnHitMs;
+      a.phase = 'recovery'; a.outcome = 'hit';
+      a.phaseStart = s.t; a.phaseEnd = s.t + cfg.recoveryMs;
+      s.lastHit = { impactAt: a.impactAt, reported: pressed, freeze: cfg.hitStopOnHitMs };
+      emit('hit', { offset: offset, index: a.count });
+      if (s.health <= 0) {
+        s.mode = 'lost';
+        emit('lost', {});
+      }
+    }
+
+    /**
+     * Advances the simulation by `dt` real milliseconds.
+     *
+     * Instead of adding dt and then checking what happened, this walks from
+     * one scheduled moment to the next (end of idle, impact, end of grace,
+     * end of recovery). Each new phase starts at the exact time the previous
+     * one ended, not at the time of the frame that noticed it, so a 20 fps
+     * machine and a 240 fps machine stay in step and errors never pile up.
+     */
+    function update(dt) {
+      if (s.mode === 'ready' || !(dt > 0)) return;
+
+      // Serve any freeze first. Hit-stop is measured in real time and the
+      // simulated clock simply does not move while it lasts.
+      if (s.hitStopLeft > 0) {
+        var served = Math.min(dt, s.hitStopLeft);
+        s.hitStopLeft -= served;
+        dt -= served;
+        if (dt <= 0) return;
+      }
+
+      var target = s.t + dt;
+      while (s.mode === 'playing') {
+        var a = s.attack;
+        var next = a.phase === 'windup' ? a.impactAt
+                 : a.phase === 'grace' ? a.impactAt + cfg.lateGraceMs
+                 : a.phaseEnd;
+        if (next > target) break;
+        s.t = next;
+
+        if (a.phase === 'idle') {
+          a.phase = 'windup';
+          a.phaseStart = next;
+          a.windupStart = next;
+          // The 200 ms floor keeps extreme slider combinations playable.
+          a.impactAt = next + jitter(cfg.windupMs, cfg.windupJitterMs, 200);
+          a.outcome = null;
+          a.count += 1;
+          emit('windup', { index: a.count });
+        } else if (a.phase === 'windup') {
+          if (pressCoversImpact()) resolveParry();
+          else if (cfg.lateGraceMs > 0) { a.phase = 'grace'; a.phaseStart = next; }
+          else resolveHit();
+        } else if (a.phase === 'grace') {
+          // press() resolves a good late press the moment it arrives, so
+          // reaching the end of grace normally means a hit. The check is
+          // repeated because a press can be timestamped a little ahead of
+          // the clock (see the offset parameter of press()).
+          if (pressCoversImpact()) resolveParry(); else resolveHit();
+        } else { // recovery
+          a.phase = 'idle';
+          a.phaseStart = next;
+          a.phaseEnd = next + jitter(cfg.idleMs, cfg.idleJitterMs, 100);
+        }
+
+        // If that moment started a freeze, the rest of this frame's time is
+        // spent frozen rather than moving the clock.
+        if (s.hitStopLeft > 0) {
+          var left = target - s.t;
+          var used = Math.min(left, s.hitStopLeft);
+          s.hitStopLeft -= used;
+          target = s.t + (left - used);
+        }
+      }
+      // After a win or loss the clock keeps running so the last recovery
+      // animation can finish, but no new attack is scheduled.
+      if (target > s.t) s.t = target;
+    }
+
+    /**
+     * Registers one parry press. Call it once per key-down or click; holding
+     * the key must not call it again (the shell ignores key repeat), which
+     * is what makes "hold to parry forever" impossible.
+     *
+     * @param {number} [offsetMs=0] How long after the last update() the
+     *        press really happened. Frames are 7 to 33 ms apart, so without
+     *        this a press would be rounded to the previous frame and timing
+     *        would feel different on slow machines.
+     * @returns {boolean} true if the press started a parry, false if it was
+     *        ignored (not playing, or still in cooldown).
+     */
+    function press(offsetMs) {
+      if (s.mode !== 'playing') return false;
+      // During hit-stop the clock is frozen, so there is nothing to add.
+      var when = s.t + (s.hitStopLeft > 0 ? 0 : Math.max(0, offsetMs || 0));
+
+      if (when < s.parry.lockedUntil) {
+        // Still inside the previous parry or its cooldown. Ignoring the
+        // press, rather than restarting the window, is the anti-mash rule.
+        emit('locked', {});
+        return false;
+      }
+      s.parry.pressAt = when;
+      s.parry.lockedUntil = when + cfg.parryActiveMs + cfg.parryCooldownMs;
+      emit('parryStart', {});
+
+      var a = s.attack;
+      if (a.phase === 'grace' && pressCoversImpact()) {
+        resolveParry();
+      } else if (a.phase === 'recovery' && a.outcome === 'hit' && s.lastHit &&
+                 !s.lastHit.reported && when - s.lastHit.impactAt <= 400) {
+        // Too late to matter, but telling the player by how much is the
+        // most useful feedback for tuning, so report it once.
+        s.lastHit.reported = true;
+        // The simulated clock stood still during the hit's freeze, but the
+        // player's lateness is felt in real time, so add back however much
+        // of that freeze had already been served when the press arrived.
+        var unserved = s.hitStopLeft > 0
+          ? Math.max(0, s.hitStopLeft - Math.max(0, offsetMs || 0)) : 0;
+        var lateBy = when - s.lastHit.impactAt + s.lastHit.freeze - unserved;
+        emit('late', { offset: lateBy, index: a.count });
+      }
+      return true;
+    }
+
+    return { state: s, start: start, update: update, press: press };
+  }
+
+  // globalThis so the same block works in a browser and when the test file
+  // evaluates it under Node.
+  globalThis.ParryProto = { DEFAULTS: DEFAULTS, createGame: createGame };
+})();
+</script>
+
+<script>
+/* ==========================================================================
+ * BROWSER SHELL: input, drawing, sound and the tuning panel.
+ * Nothing here decides whether a parry succeeded; it only shows what the
+ * core decided. Shapes are deliberately plain (design document section 6
+ * proposes prototyping with simple shapes) so nobody mistakes this for art
+ * direction.
+ * ======================================================================== */
+(function () {
+  'use strict';
+  var DEFAULTS = ParryProto.DEFAULTS;
+
+  // ---- Settings ----------------------------------------------------------
+  // Saved per browser so a playtester's tuning survives a reload. Wrapped in
+  // try/catch because storage is unavailable in some embedded or private
+  // contexts, and the prototype should still run there.
+  var STORE_KEY = 'parry-everything-sword-proto-v1';
+  var cfg = Object.assign({}, DEFAULTS);
+  try {
+    var saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+    if (saved) Object.keys(DEFAULTS).forEach(function (k) {
+      if (typeof saved[k] === typeof DEFAULTS[k]) cfg[k] = saved[k];
+    });
+  } catch (e) { /* run with defaults */ }
+  function saveCfg() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(cfg)); } catch (e) {}
+    document.getElementById('settings').value = JSON.stringify(cfg);
+  }
+
+  // One entry per control. Ranges are wide on purpose: the point is to find
+  // where it stops being fun in both directions.
+  var CONTROLS = [
+    ['Attack', 'windupMs', 'Windup length', 250, 2000, 10, 'Start of the sword raise until it lands. Longer is easier to read.'],
+    ['Attack', 'windupJitterMs', 'Windup variation', 0, 600, 10, 'Random change per attack. 0 makes every attack identical.'],
+    ['Attack', 'swingMs', 'Swing speed', 60, 500, 10, 'How long the final downward cut takes on screen.'],
+    ['Attack', 'idleMs', 'Gap between attacks', 200, 3000, 50, ''],
+    ['Attack', 'idleJitterMs', 'Gap variation', 0, 1500, 50, ''],
+    ['Parry', 'parryActiveMs', 'Parry window', 30, 500, 10, 'How early a press can be and still count. The main difficulty dial.'],
+    ['Parry', 'lateGraceMs', 'Late grace', 0, 150, 5, 'How long after impact a press still counts.'],
+    ['Parry', 'parryCooldownMs', 'Cooldown after a press', 0, 1000, 10, 'Presses are ignored for this long. Stops mashing; punishes pressing early.'],
+    ['Parry', 'perfectMs', 'Perfect window', 0, 150, 5, 'Label only for now.'],
+    ['Miss cost and ending', 'playerHealth', 'Player health', 1, 5, 1, '1 means any miss ends the run.'],
+    ['Miss cost and ending', 'parriesToWin', 'Parries to win', 1, 15, 1, ''],
+    ['Miss cost and ending', 'recoveryMs', 'Enemy reset after a hit', 200, 1500, 50, ''],
+    ['Miss cost and ending', 'staggerMs', 'Enemy stagger when parried', 200, 2000, 50, ''],
+    ['Feel and accessibility', 'hitStopMs', 'Freeze on parry', 0, 250, 5, 'The brief pause that makes a parry feel heavy.'],
+    ['Feel and accessibility', 'hitStopOnHitMs', 'Freeze on being hit', 0, 250, 5, ''],
+    ['Feel and accessibility', 'screenShake', 'Screen shake', 0, 1, 0.05, '0 turns it off.'],
+    ['Feel and accessibility', 'volume', 'Volume', 0, 1, 0.05, ''],
+    ['Feel and accessibility', 'showTimingRing', 'Closing ring cue', null, null, null, 'Turn off to test reading the sword alone.'],
+    ['Feel and accessibility', 'showTimingBar', 'Developer timing bar', null, null, null, 'Shows the parry window and where you pressed.']
+  ];
+
+  function buildPanel() {
+    var groupsEl = document.getElementById('groups');
+    groupsEl.textContent = '';
+    var sets = {};
+    CONTROLS.forEach(function (c) {
+      var group = c[0], key = c[1];
+      if (!sets[group]) {
+        var fs = document.createElement('fieldset');
+        var lg = document.createElement('legend');
+        lg.textContent = group;
+        fs.appendChild(lg);
+        groupsEl.appendChild(fs);
+        sets[group] = fs;
+      }
+      var row = document.createElement('div'); row.className = 'row';
+      var label = document.createElement('label'); label.textContent = c[2]; label.htmlFor = 'c-' + key;
+      var input = document.createElement('input'); input.id = 'c-' + key;
+      row.appendChild(label);
+      if (typeof DEFAULTS[key] === 'boolean') {
+        input.type = 'checkbox'; input.checked = cfg[key];
+        input.addEventListener('change', function () { cfg[key] = input.checked; saveCfg(); input.blur(); });
+        row.appendChild(input);
+      } else {
+        var out = document.createElement('output');
+        var unit = /Ms$/.test(key) ? ' ms' : '';
+        var show = function () { out.textContent = cfg[key] + unit; };
+        input.type = 'range'; input.min = c[3]; input.max = c[4]; input.step = c[5]; input.value = cfg[key];
+        input.addEventListener('input', function () { cfg[key] = Number(input.value); show(); saveCfg(); });
+        // Give the keyboard back to the game after a drag; otherwise Space
+        // would be swallowed by the slider that still has focus.
+        input.addEventListener('change', function () { input.blur(); });
+        show();
+        row.appendChild(out);
+        row.appendChild(input);
+      }
+      if (c[6]) {
+        var hint = document.createElement('div'); hint.className = 'hint'; hint.textContent = c[6];
+        row.appendChild(hint);
+      }
+      sets[group].appendChild(row);
+    });
+    saveCfg();
+  }
+
+  // ---- Sound -------------------------------------------------------------
+  // Every sound is synthesised here, so there are no asset files, sources or
+  // licences to record. They are placeholders, not an audio direction.
+  var audio = null, master = null, muted = false;
+  function ensureAudio() {
+    // Browsers only allow sound after a user gesture, so this is called from
+    // the first key or click rather than at page load.
+    if (audio) { if (audio.state === 'suspended') audio.resume(); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try { audio = new AC(); master = audio.createGain(); master.connect(audio.destination); } catch (e) { audio = null; }
+  }
+  /** One decaying tone sliding from f0 to f1 Hz over `dur` seconds. */
+  function tone(type, f0, f1, dur, gain, delay) {
+    if (!audio || muted) return;
+    var t0 = audio.currentTime + (delay || 0);
+    var o = audio.createOscillator(), g = audio.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t0);
+    o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t0 + dur);
+    g.gain.setValueAtTime(gain, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(master);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  var sfx = {
+    windup:  function () { tone('triangle', 320, 520, 0.09, 0.15); },
+    whiff:   function () { tone('sine', 500, 300, 0.06, 0.08); },
+    locked:  function () { tone('square', 140, 120, 0.04, 0.04); },
+    parry:   function () { tone('square', 1900, 1500, 0.16, 0.12); tone('triangle', 2900, 2500, 0.28, 0.12); },
+    perfect: function () { sfx.parry(); tone('sine', 3900, 3900, 0.4, 0.1, 0.03); },
+    hit:     function () { tone('sine', 150, 45, 0.28, 0.5); tone('sawtooth', 90, 40, 0.14, 0.18); },
+    won:     function () { [523, 659, 784, 1047].forEach(function (f, i) { tone('triangle', f, f, 0.25, 0.16, 0.35 + i * 0.11); }); },
+    lost:    function () { [330, 262, 196].forEach(function (f, i) { tone('triangle', f, f, 0.3, 0.16, 0.35 + i * 0.16); }); }
+  };
+
+  // ---- Game and effect state ---------------------------------------------
+  var fx = {
+    flash: 0, flashColor: '#fff',  // full-screen flash strength, 0..1
+    shake: 0,                      // current shake strength in pixels
+    sparks: [],                    // {x,y,vx,vy,life}
+    popups: [],                    // floating words: {text, sub, y, life, color}
+    endedAt: 0                     // real time the run ended (restart guard)
+  };
+  var tally = { attacks: 0, parried: 0, perfect: 0, hit: 0 };
+  var logEl = document.getElementById('log');
+
+  function ms(n) { return Math.round(Math.abs(n)) + ' ms'; }
+  function addLog(index, text) {
+    var li = document.createElement('li');
+    li.value = index; li.textContent = text; li.dataset.index = index;
+    logEl.insertBefore(li, logEl.firstChild);
+    while (logEl.children.length > 6) logEl.removeChild(logEl.lastChild);
+  }
+  function showTally() {
+    document.getElementById('tally').textContent = tally.attacks
+      ? 'This session: ' + tally.parried + ' of ' + tally.attacks + ' attacks parried (' + tally.perfect + ' perfect), ' + tally.hit + (tally.hit === 1 ? ' hit taken.' : ' hits taken.')
+      : '';
+  }
+  function popup(text, sub, color) { fx.popups.push({ text: text, sub: sub || '', y: 0, life: 1, color: color }); }
+
+  function onEvent(name, d) {
+    if (name === 'windup') { sfx.windup(); }
+    else if (name === 'parryStart') { sfx.whiff(); }
+    else if (name === 'locked') { sfx.locked(); }
+    else if (name === 'parried') {
+      tally.attacks++; tally.parried++; if (d.perfect) tally.perfect++;
+      (d.perfect ? sfx.perfect : sfx.parry)();
+      fx.flash = 0.55; fx.flashColor = '#ffffff';
+      fx.shake = 9 * cfg.screenShake;
+      for (var i = 0; i < 22; i++) {
+        var ang = Math.random() * Math.PI * 2, sp = 120 + Math.random() * 420;
+        fx.sparks.push({ x: GUARD.x, y: GUARD.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 80, life: 0.25 + Math.random() * 0.3 });
+      }
+      var when = d.offset <= 0 ? ms(d.offset) + ' before impact' : ms(d.offset) + ' after impact';
+      popup(d.perfect ? 'PERFECT!' : 'PARRY!', when, '#ffd84d');
+      addLog(d.index, (d.perfect ? 'Perfect parry' : 'Parried') + ': pressed ' + when + '.');
+    }
+    else if (name === 'hit') {
+      tally.attacks++; tally.hit++;
+      sfx.hit();
+      fx.flash = 0.45; fx.flashColor = '#ff3b3b';
+      fx.shake = 14 * cfg.screenShake;
+      var text, sub;
+      if (d.offset === null) { sub = 'no parry'; text = 'Hit: no parry attempt.'; }
+      else if (d.offset < 0) {
+        sub = ms(d.offset + cfg.parryActiveMs) + ' too early';
+        text = 'Hit: pressed ' + ms(d.offset) + ' before impact, ' + sub + ' for a ' + cfg.parryActiveMs + ' ms window.';
+      } else { sub = ms(d.offset) + ' too late'; text = 'Hit: pressed ' + sub + '.'; }
+      popup('HIT', sub, '#ff8a8a');
+      addLog(d.index, text);
+    }
+    else if (name === 'late') {
+      // Rewrite the "no parry attempt" line for this attack with the more
+      // useful late measurement.
+      var li = logEl.querySelector('li[data-index="' + d.index + '"]');
+      if (li) li.textContent = 'Hit: pressed ' + ms(d.offset) + ' too late.';
+      popup('', ms(d.offset) + ' too late', '#ff8a8a');
+    }
+    else if (name === 'won') { sfx.won(); fx.endedAt = performance.now(); }
+    else if (name === 'lost') { sfx.lost(); fx.endedAt = performance.now(); }
+    showTally();
+  }
+
+  var game = ParryProto.createGame(cfg, { onEvent: onEvent });
+  var S = game.state;
+
+  // ---- Input -------------------------------------------------------------
+  var lastFrame = performance.now();
+
+  function restart() {
+    ensureAudio();
+    fx.sparks.length = 0; fx.popups.length = 0; fx.flash = 0; fx.shake = 0;
+    game.start();
+    lastFrame = performance.now();
+  }
+
+  /** The single action button: start, parry, or play again. */
+  function action() {
+    ensureAudio();
+    if (S.mode === 'ready') { restart(); return; }
+    if (S.mode === 'playing') {
+      // Pass how far into the current frame the press landed so the core
+      // can judge it at its true time (see press() in the core). Capped so
+      // a stalled tab cannot produce a wild value.
+      game.press(Math.min(50, performance.now() - lastFrame));
+      return;
+    }
+    // Won or lost: wait a moment before accepting the button, so a parry
+    // aimed at the final blow does not instantly skip the result screen.
+    if (performance.now() - fx.endedAt > 700) restart();
+  }
+
+  function setMuted(m) {
+    muted = m;
+    document.getElementById('mute').textContent = muted ? 'Unmute (M)' : 'Mute (M)';
+  }
+
+  window.addEventListener('keydown', function (e) {
+    // Let sliders, buttons and the settings box keep their own keys.
+    var tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
+    if (e.code === 'Space') {
+      e.preventDefault(); // stop the page scrolling
+      // e.repeat is true for the automatic repeats of a held key. Skipping
+      // them is what makes "hold Space" a single parry.
+      if (!e.repeat) action();
+    } else if (e.code === 'KeyR' && !e.repeat) { restart(); }
+    else if (e.code === 'KeyM' && !e.repeat) { setMuted(!muted); }
+  });
+  var canvas = document.getElementById('game');
+  // pointerdown covers mouse and touch with one handler and fires on press,
+  // not release, so there is no built-in delay. button 0 = left / touch.
+  canvas.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    action();
+  });
+  document.getElementById('restart').addEventListener('click', function (e) { restart(); e.currentTarget.blur(); });
+  document.getElementById('mute').addEventListener('click', function (e) { setMuted(!muted); e.currentTarget.blur(); });
+  document.getElementById('reset').addEventListener('click', function (e) {
+    Object.assign(cfg, DEFAULTS); buildPanel(); e.currentTarget.blur();
+  });
+
+  // ---- Drawing -----------------------------------------------------------
+  var ctx = canvas.getContext('2d');
+  var W = 960, H = 540;           // logical size; all drawing uses these units
+  var GROUND = 410;
+  var PLAYER_X = 320;
+  // The spot in front of the player where the blade is met. The enemy's
+  // reach below is derived from this point so the sword tip touches it at
+  // exactly impact time; "impact matches the visual cue" (issue #4) then
+  // holds by construction instead of by hand-tuned numbers.
+  var GUARD = { x: PLAYER_X + 62, y: GROUND - 78 };
+  var SWORD_LEN = 160;
+  var DEG = Math.PI / 180;
+  // Sword angles, measured like canvas rotation (0 = pointing right,
+  // positive = clockwise on screen). The enemy faces left.
+  var A_REST = 110 * DEG;         // hanging down, slightly forward
+  var A_RAISED = -60 * DEG;       // up and behind the head
+  var A_STRIKE = -190 * DEG;      // forward and slightly down: the landing pose
+  var SHOULDER_DX = -22;          // shoulder position relative to enemy centre
+  var SHOULDER_Y = GUARD.y - SWORD_LEN * Math.sin(A_STRIKE);
+  var ENEMY_REST_X = 700;
+  var ENEMY_STRIKE_X = GUARD.x - SWORD_LEN * Math.cos(A_STRIKE) - SHOULDER_DX;
+
+  function fitCanvas() {
+    // Draw at the screen's real pixel density (capped at 2 to keep phones
+    // fast) so edges stay crisp, while keeping the 960x540 coordinate space.
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  fitCanvas();
+  window.addEventListener('resize', fitCanvas);
+
+  function lerp(a, b, k) { return a + (b - a) * k; }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function easeOut(k) { return 1 - (1 - k) * (1 - k); }
+
+  /**
+   * Where the enemy is and how the sword is held right now.
+   * The attack reads as three beats: raise (tells the player an attack is
+   * coming), hold (builds tension; the slight tremble shows it is live) and
+   * swing (the cut itself, lasting swingMs and ending exactly at impactAt).
+   * @returns {{x: number, angle: number}}
+   */
+  function enemyPose() {
+    var a = S.attack, t = S.t;
+    if (S.mode === 'ready') return { x: ENEMY_REST_X, angle: A_REST };
+    if (a.phase === 'idle') {
+      return { x: ENEMY_REST_X, angle: A_REST + Math.sin(t / 380) * 0.04 };
+    }
+    if (a.phase === 'windup') {
+      var total = a.impactAt - a.windupStart;
+      var swing = Math.min(cfg.swingMs, total * 0.6);
+      var swingStart = a.impactAt - swing;
+      if (t < swingStart) {
+        // Raise over the first 300 ms (or less for very short windups).
+        var raise = Math.min(300, (total - swing) * 0.7);
+        var k = easeOut(clamp01((t - a.windupStart) / raise));
+        var tremble = k >= 1 ? Math.sin(t / 22) * 0.025 : 0;
+        return { x: ENEMY_REST_X + 14 * k, angle: lerp(A_REST, A_RAISED, k) + tremble };
+      }
+      // Accelerating cut: slow start, fast finish, like a real swing.
+      var q = clamp01((t - swingStart) / swing);
+      var qq = q * q;
+      return { x: lerp(ENEMY_REST_X + 14, ENEMY_STRIKE_X, qq), angle: lerp(A_RAISED, A_STRIKE, qq) };
+    }
+    if (a.phase === 'grace') return { x: ENEMY_STRIKE_X, angle: A_STRIKE };
+    // Recovery. Clamped because after a win or loss the clock keeps running.
+    var r = clamp01((t - a.phaseStart) / Math.max(1, a.phaseEnd - a.phaseStart));
+    if (a.outcome === 'parried') {
+      // Blade is knocked up and back fast, then the enemy reels and resets.
+      // The big backwards motion is the "parry interrupted the attack" read.
+      var b = easeOut(clamp01(r / 0.18));
+      if (r < 0.18) return { x: lerp(ENEMY_STRIKE_X, ENEMY_REST_X + 40, b), angle: lerp(A_STRIKE, -80 * DEG, b) };
+      var c = clamp01((r - 0.18) / 0.82);
+      return { x: lerp(ENEMY_REST_X + 40, ENEMY_REST_X, c * c), angle: lerp(-80 * DEG, A_REST, c * c) };
+    }
+    // Hit: the cut follows through past the player, then the enemy steps back.
+    // A_REST - 360 degrees is the same resting pose reached by continuing in
+    // the swing's direction, so the blade never sweeps back through the player.
+    var f = easeOut(r);
+    return { x: lerp(ENEMY_STRIKE_X, ENEMY_REST_X, r * r), angle: lerp(A_STRIKE, A_REST - 360 * DEG, f) };
+  }
+
+  function roundRect(x, y, w, h, rad) {
+    ctx.beginPath();
+    if (ctx.roundRect) ctx.roundRect(x, y, w, h, rad); else ctx.rect(x, y, w, h);
+  }
+
+  function drawEnemy(pose) {
+    var x = pose.x;
+    ctx.fillStyle = '#ff8a5c';
+    // Taller than the player so the shoulder (the sword's pivot, fixed by the
+    // reach calculation above) sits on the upper body rather than the head.
+    roundRect(x - 28, GROUND - 120, 56, 120, 12); ctx.fill();
+    ctx.beginPath(); ctx.arc(x, GROUND - 142, 20, 0, Math.PI * 2); ctx.fill();
+    // Eye on the left side so the facing direction is obvious.
+    ctx.fillStyle = '#14161f';
+    ctx.beginPath(); ctx.arc(x - 9, GROUND - 145, 3.5, 0, Math.PI * 2); ctx.fill();
+
+    // Sword: grip, crossguard, blade, drawn along the pose angle.
+    ctx.save();
+    ctx.translate(x + SHOULDER_DX, SHOULDER_Y);
+    ctx.rotate(pose.angle);
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#8a4a2f'; ctx.lineWidth = 9;
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(34, 0); ctx.stroke();
+    ctx.strokeStyle = '#c9d0e2'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.moveTo(36, -13); ctx.lineTo(36, 13); ctx.stroke();
+    ctx.strokeStyle = '#f2f5fb'; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.moveTo(40, 0); ctx.lineTo(SWORD_LEN, 0); ctx.stroke();
+    ctx.restore();
+
+    // "!" for the first 250 ms of a windup: a shape cue that an attack has
+    // begun, so the start never depends on hearing the windup sound.
+    var a = S.attack;
+    if (a.phase === 'windup' && S.t - a.windupStart < 250) {
+      ctx.fillStyle = '#ffd84d';
+      ctx.font = 'bold 40px system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText('!', x, GROUND - 178);
+    }
+
+    // Progress pips: one per parry needed.
+    var need = Math.max(1, Math.round(cfg.parriesToWin));
+    var startX = ENEMY_REST_X - (need - 1) * 9;
+    for (var i = 0; i < need; i++) {
+      ctx.beginPath(); ctx.arc(startX + i * 18, 70, 6, 0, Math.PI * 2);
+      ctx.lineWidth = 2; ctx.strokeStyle = '#ffd84d'; ctx.stroke();
+      if (i < S.parries) { ctx.fillStyle = '#ffd84d'; ctx.fill(); }
+    }
+    ctx.fillStyle = '#aab1c4'; ctx.font = '14px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('Parries ' + S.parries + ' / ' + need, ENEMY_REST_X, 48);
+  }
+
+  function drawPlayer() {
+    var t = S.t, p = S.parry;
+    var active = S.mode === 'playing' && t >= p.pressAt && t < p.pressAt + cfg.parryActiveMs;
+    var locked = S.mode === 'playing' && !active && t < p.lockedUntil;
+    // Knocked back briefly when hit.
+    var a = S.attack, knock = 0;
+    if (a.outcome === 'hit' && a.phase === 'recovery') {
+      knock = -18 * (1 - clamp01((t - a.phaseStart) / 250));
+    }
+    var x = PLAYER_X + knock;
+
+    ctx.fillStyle = '#7fd1ff';
+    roundRect(x - 25, GROUND - 84, 50, 84, 12); ctx.fill();
+    ctx.beginPath(); ctx.arc(x, GROUND - 104, 18, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#14161f';
+    ctx.beginPath(); ctx.arc(x + 8, GROUND - 107, 3.2, 0, Math.PI * 2); ctx.fill();
+
+    // The player's own blade snaps across to the guard point while the
+    // parry is active, so the player can see their window, not just feel it.
+    ctx.lineCap = 'round';
+    ctx.strokeStyle = '#f2f5fb'; ctx.lineWidth = 6;
+    ctx.beginPath();
+    if (active) { ctx.moveTo(x + 26, GROUND - 40); ctx.lineTo(GUARD.x + knock + 4, GUARD.y - 42); }
+    else { ctx.moveTo(x + 24, GROUND - 44); ctx.lineTo(x + 50, GROUND - 26); }
+    ctx.stroke();
+
+    // Guard arc: solid and bright while the parry is live, thin and dashed
+    // while locked out. Two different line styles, not just two colours, so
+    // the states stay distinguishable without colour vision.
+    if (active || locked) {
+      ctx.beginPath();
+      ctx.arc(GUARD.x - 34 + knock, GUARD.y, 44, -70 * DEG, 70 * DEG);
+      if (active) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 7; ctx.setLineDash([]); }
+      else { ctx.strokeStyle = '#6b7388'; ctx.lineWidth = 3; ctx.setLineDash([6, 8]); }
+      ctx.stroke(); ctx.setLineDash([]);
+    }
+
+    // Health as countable blocks plus a number.
+    var max = Math.max(1, Math.round(cfg.playerHealth));
+    ctx.fillStyle = '#aab1c4'; ctx.font = '14px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('Health ' + Math.max(0, S.health) + ' / ' + max, PLAYER_X, 48);
+    var sx = PLAYER_X - (max - 1) * 11;
+    for (var i = 0; i < max; i++) {
+      roundRect(sx + i * 22 - 8, 62, 16, 16, 4);
+      ctx.lineWidth = 2; ctx.strokeStyle = '#7fd1ff'; ctx.stroke();
+      if (i < S.health) { ctx.fillStyle = '#7fd1ff'; ctx.fill(); }
+    }
+  }
+
+  /**
+   * Closing ring: a large circle shrinks onto a fixed target circle at the
+   * guard point and meets it exactly at impact. It is a second, shape-based
+   * timing cue alongside the sword, so timing never rests on colour or sound
+   * alone (design document section 7). It can be switched off to test the
+   * sword animation on its own.
+   */
+  function drawRing() {
+    var a = S.attack;
+    if (!cfg.showTimingRing || S.mode !== 'playing') return;
+    if (a.phase !== 'windup' && a.phase !== 'grace') return;
+    var k = clamp01((S.t - a.windupStart) / (a.impactAt - a.windupStart));
+    var target = 30;
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(255,216,77,0.55)';
+    ctx.beginPath(); ctx.arc(GUARD.x, GUARD.y, target, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 4; ctx.strokeStyle = '#ffd84d';
+    ctx.beginPath(); ctx.arc(GUARD.x, GUARD.y, target + 130 * (1 - k), 0, Math.PI * 2); ctx.stroke();
+  }
+
+  /**
+   * Developer bar: the current attack laid out left to right, with the zone
+   * where a press counts and a tick where the player pressed. Off by default
+   * because playing by watching a bar is a different game.
+   */
+  function drawTimingBar() {
+    var a = S.attack;
+    if (!cfg.showTimingBar || S.mode === 'ready' || a.count === 0 || a.phase === 'idle') return;
+    var x0 = 180, x1 = 780, y = 452, h = 14;
+    var tEnd = a.impactAt + 300;
+    var X = function (time) { return lerp(x0, x1, clamp01((time - a.windupStart) / (tEnd - a.windupStart))); };
+    ctx.fillStyle = '#262b3b'; ctx.fillRect(x0, y, x1 - x0, h);
+    ctx.fillStyle = 'rgba(255,216,77,0.45)';
+    ctx.fillRect(X(a.impactAt - cfg.parryActiveMs), y, X(a.impactAt + cfg.lateGraceMs) - X(a.impactAt - cfg.parryActiveMs), h);
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(X(a.impactAt) - 1, y - 5, 2, h + 10);
+    ctx.fillStyle = '#7fd1ff'; ctx.fillRect(X(S.t) - 1, y, 2, h);
+    if (S.parry.pressAt >= a.windupStart) {
+      var px = X(S.parry.pressAt);
+      ctx.fillStyle = '#ff8a5c';
+      ctx.beginPath(); ctx.moveTo(px, y - 2); ctx.lineTo(px - 6, y - 12); ctx.lineTo(px + 6, y - 12); ctx.fill();
+    }
+    ctx.fillStyle = '#aab1c4'; ctx.font = '12px system-ui, sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText('shaded = press counts, white line = impact, triangle = your press', (x0 + x1) / 2, y + h + 16);
+  }
+
+  function drawOverlayText() {
+    ctx.textAlign = 'center';
+    if (S.mode === 'ready' || S.mode === 'won' || S.mode === 'lost') {
+      ctx.fillStyle = 'rgba(13,15,22,0.72)'; ctx.fillRect(0, 100, W, 150);
+      ctx.fillStyle = '#ffffff'; ctx.font = 'bold 38px system-ui, sans-serif';
+      ctx.fillText(S.mode === 'ready' ? 'Parry the sword' : S.mode === 'won' ? 'Enemy defeated' : 'You were cut down', W / 2, 160);
+      ctx.fillStyle = '#c9d0e2'; ctx.font = '18px system-ui, sans-serif';
+      ctx.fillText(S.mode === 'ready'
+        ? 'Press Space, click or tap to start. Same button parries.'
+        : 'Press Space, click or tap to play again.', W / 2, 198);
+      if (S.mode === 'ready') {
+        ctx.font = '15px system-ui, sans-serif'; ctx.fillStyle = '#aab1c4';
+        ctx.fillText('Press just as the blade reaches you. Too early and you are stuck in cooldown.', W / 2, 226);
+      }
+    } else {
+      ctx.fillStyle = '#6b7388'; ctx.font = '14px system-ui, sans-serif';
+      ctx.fillText('Space / click / tap = parry     R = restart     M = mute', W / 2, H - 14);
+    }
+  }
+
+  function draw(dtReal) {
+    // Effects run on real time so they keep animating through hit-stop;
+    // a frozen spark burst would look like a crash rather than an impact.
+    var ds = dtReal / 1000;
+    fx.flash = Math.max(0, fx.flash - ds * 3.2);
+    fx.shake = Math.max(0, fx.shake - ds * 55);
+
+    ctx.save();
+    ctx.clearRect(0, 0, W, H);
+    if (fx.shake > 0.2) ctx.translate((Math.random() - 0.5) * 2 * fx.shake, (Math.random() - 0.5) * 2 * fx.shake);
+
+    // Arena: flat backdrop and a floor, nothing that could be confused
+    // with a timing cue.
+    ctx.fillStyle = '#14161f'; ctx.fillRect(-20, -20, W + 40, H + 40);
+    ctx.fillStyle = '#1c2030'; ctx.fillRect(-20, GROUND, W + 40, H - GROUND + 20);
+    ctx.fillStyle = '#2d3346'; ctx.fillRect(-20, GROUND, W + 40, 3);
+
+    drawRing();
+    drawPlayer();
+    drawEnemy(enemyPose());
+
+    // Sparks.
+    ctx.fillStyle = '#ffe9a3';
+    for (var i = fx.sparks.length - 1; i >= 0; i--) {
+      var sp = fx.sparks[i];
+      sp.life -= ds;
+      if (sp.life <= 0) { fx.sparks.splice(i, 1); continue; }
+      sp.vy += 900 * ds; sp.x += sp.vx * ds; sp.y += sp.vy * ds;
+      ctx.fillRect(sp.x - 2, sp.y - 2, 4, 4);
+    }
+
+    // Floating result words above the guard point.
+    for (var j = fx.popups.length - 1; j >= 0; j--) {
+      var pu = fx.popups[j];
+      pu.life -= ds / 1.1; pu.y -= 34 * ds;
+      if (pu.life <= 0) { fx.popups.splice(j, 1); continue; }
+      ctx.globalAlpha = clamp01(pu.life * 2.5);
+      ctx.textAlign = 'center'; ctx.fillStyle = pu.color;
+      ctx.font = 'bold 34px system-ui, sans-serif';
+      ctx.fillText(pu.text, GUARD.x + 40, GUARD.y - 120 + pu.y);
+      ctx.font = '17px system-ui, sans-serif'; ctx.fillStyle = '#e8ecf4';
+      ctx.fillText(pu.sub, GUARD.x + 40, GUARD.y - 96 + pu.y);
+      ctx.globalAlpha = 1;
+    }
+
+    drawTimingBar();
+    ctx.restore();
+
+    if (fx.flash > 0) {
+      ctx.globalAlpha = fx.flash; ctx.fillStyle = fx.flashColor;
+      ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1;
+    }
+    drawOverlayText();
+  }
+
+  // ---- Main loop ---------------------------------------------------------
+  function frame(now) {
+    // Capped at 100 ms: if the tab was in the background, the game resumes
+    // where it was instead of fast-forwarding through attacks nobody saw.
+    var dt = Math.min(100, Math.max(0, now - lastFrame));
+    lastFrame = now;
+    if (master) master.gain.value = cfg.volume;
+    game.update(dt);
+    draw(dt);
+    requestAnimationFrame(frame);
+  }
+
+  buildPanel();
+  showTally();
+  requestAnimationFrame(frame);
+
+  // Handle for manual poking from the browser console while playtesting.
+  window.parryDebug = { game: game, cfg: cfg };
+})();
+</script>
+</body>
+</html>
