@@ -10,7 +10,11 @@ import assert from 'node:assert/strict';
 const file = process.argv[2] || new URL('./index.html', import.meta.url).pathname;
 const core = fs.readFileSync(file, 'utf8').match(/<script id="core">([\s\S]*?)<\/script>/)[1];
 new Function(core)();
-const { DEFAULTS, createGame, createBot, makeRng, angleBetween } = globalThis.SurroundedParry;
+const { DEFAULTS: NORMAL, HARD, createGame, createBot, makeRng, angleBetween } = globalThis.SurroundedParry;
+
+// The exact-number checks below use Hard, the first version's values, so they
+// keep meaning the same thing while Normal is being tuned.
+const DEFAULTS = { ...NORMAL, ...HARD };
 
 let checks = 0;
 const ok = (c, m) => { assert.ok(c, m); checks++; };
@@ -37,10 +41,10 @@ const modes = [['flow', 0], ['flow', 500], ['read', 0], ['read', 500]];
 
 // 1. An accurate player always wins unhurt, in every mode, and the result is
 //    identical at every frame rate.
-for (const [pace, beatMs] of modes) for (let seed = 1; seed <= 8; seed++) {
+for (const level of [NORMAL, HARD]) for (const [pace, beatMs] of modes) for (let seed = 1; seed <= 8; seed++) {
   let ref;
   for (const fps of [20, 60, 240]) {
-    const { s, log } = play({ pace, beatMs, seed, fps, drive: exact(7) });
+    const { s, log } = play({ pace, beatMs, seed, fps, cfg: level, drive: exact(7) });
     ok(s.mode === 'won' && s.hits === 0 && s.whiffs === 0, `${pace}/${beatMs} seed ${seed}: ${s.mode}, ${s.hits} hits, ${s.whiffs} empty`);
     const key = log.map((e) => e.n + e.t.toFixed(3)).join();
     ref ??= key; ok(key === ref, `${pace}/${beatMs} seed ${seed} differs at ${fps} fps`);
@@ -88,14 +92,14 @@ for (const [off, parries, perfect] of [[-150, 1, 0], [-151, 0, 0], [-60, 1, 1], 
 
 // 5. Never pressing and mashing both lose.
 ok(play({ drive: (g) => ({ step: (t) => g.advance(t) }) }).s.mode === 'over', 'idle player survived');
-for (const every of [60, 110, 170, 260]) {
+for (const [name, level] of [['normal', NORMAL], ['hard', HARD]]) for (const every of [60, 110, 170, 260, 400]) {
   let won = 0, score = 0; const N = 40;
   for (let seed = 1; seed <= N; seed++) {
-    const { s } = play({ seed, maxMs: 120000, drive: (g) => { let next = seed * 37 % every; return { step: (t) => { while (next <= t) { g.press(next); g.release(next + 20); next += every; } g.advance(t); } }; } });
+    const { s } = play({ seed, cfg: level, maxMs: 120000, drive: (g) => { let next = seed * 37 % every; return { step: (t) => { while (next <= t) { g.press(next); g.release(next + 20); next += every; } g.advance(t); } }; } });
     if (s.mode === 'won') won++; score += s.score / N;
   }
-  console.log(`mashing every ${every} ms: won ${won}/${N}, average score ${score.toFixed(0)}`);
-  ok(won === 0, `masher (${every} ms) won ${won} of ${N}`);
+  console.log(`${name}: mashing every ${every} ms: won ${won}/${N}, average score ${score.toFixed(0)}`);
+  ok(won === 0, `${name}: masher (${every} ms) won ${won} of ${N}`);
 }
 
 // 6. Is it a decision? Same hands, different greed. Cashing in early should
@@ -124,5 +128,18 @@ ok(table['flow 60 3'].won > table['flow 60 10'].won, 'for shaky hands, cashing i
   const at = g.state.blows[0].at;
   g.press(at + 90);                              // after the grace: this one hit
   ok(seen[0] === null && seen[1] === 90, `press offsets were ${seen}`);
+}
+// 8. Normal is kinder than Hard, and a hit there takes half, not all.
+{
+  const wins = (cfg, spread) => { let w = 0, c = 0; for (let seed = 1; seed <= 200; seed++) { const r = play({ seed, cfg, drive: human(5, spread, seed) }); w += r.s.mode === 'won'; c += r.s.crowd > 1; } return [w / 200, c / 200]; };
+  for (const spread of [60, 90, 120]) {
+    const n = wins(NORMAL, spread), h = wins(HARD, spread);
+    console.log(`hands +/-${spread} ms: normal wins ${Math.round(n[0] * 100)}% and clears the first crowd ${Math.round(n[1] * 100)}%; hard ${Math.round(h[0] * 100)}% and ${Math.round(h[1] * 100)}%`);
+    ok(n[0] >= h[0] && n[1] > h[1] - 0.01, 'Normal should be easier than Hard');
+  }
+  const g = createGame({ ...NORMAL }, { seed: 5 }); g.start(); const s = g.state;
+  while (!s.blows.length) g.advance(s.t + 10);
+  s.flow = 9; s.risk = 100; g.advance(s.blows[0].at + 100);
+  ok(s.hits === 1 && s.flow === 4 && s.risk === 50, `after a hit: flow ${s.flow}, points ${s.risk}`);
 }
 console.log(`All ${checks} checks passed.`);

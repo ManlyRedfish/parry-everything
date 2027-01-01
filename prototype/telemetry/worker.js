@@ -26,7 +26,7 @@ const controls = new Map([
     'parryActiveMs', 'lateGraceMs', 'perfectMs', 'recoverMs', 'whiffMs', 'whiffFlowLoss', 'flowMax',
     'strikeMinFlow', 'chargeMs', 'strikeRestMs', 'ringSize', 'crowd1', 'crowd2', 'crowd3', 'playerHealth',
     'hitShieldMs', 'gapCalmMs', 'gapFastMs', 'gapReadMs', 'hesitatePct', 'doubleGapMs', 'showCue',
-    'reduceShake', 'pace', 'music'
+    'reduceShake', 'hitLossPct', 'firstSlowPct', 'difficulty', 'pace', 'music'
   ]],
   ['swarm-parry', [
     'parryActiveMs', 'lateGraceMs', 'recoverMs', 'whiffMs', 'travelMs', 'swarmStart', 'growEveryWaves',

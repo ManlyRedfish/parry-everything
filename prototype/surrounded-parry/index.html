@@ -40,7 +40,7 @@
   }
   canvas.wide { aspect-ratio: 960 / 600; } canvas.tall { aspect-ratio: 640 / 790; }
   .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 0; }
-  .bar .name { width: 52px; font-weight: 600; }
+  .bar .name { width: 78px; font-weight: 600; }
   button { font: inherit; color: #fff3dc; background: var(--deep); border: 2px solid transparent; border-radius: 8px; padding: 8px 14px; min-height: 44px; cursor: pointer; }
   button:hover { background: #7a1915; }
   button:focus-visible, input:focus-visible, summary:focus-visible, textarea:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
@@ -69,6 +69,7 @@
   </header>
   <canvas id="game" class="wide" role="img" aria-label="Game arena. Press Space, click or tap to parry each attacker as the blow lands. Hold to strike."></canvas>
 
+  <div class="bar" id="difficultyBar" role="group" aria-label="Difficulty"><span class="name">Difficulty</span></div>
   <div class="bar" id="paceBar" role="group" aria-label="Pace"><span class="name">Pace</span></div>
   <div class="bar" id="musicBar" role="group" aria-label="Music"><span class="name">Music</span></div>
   <div class="bar">
@@ -79,15 +80,16 @@
 
   <h2>How it works</h2>
   <ul>
-    <li><b>Tap</b> Space, the mouse or the screen as a blow lands. The white circle closes on the spot and touches it at the right moment. A perfect parry drops the attacker; a looser one only pushes them back into the crowd.</li>
+    <li><b>Tap</b> Space, the mouse or the screen as a blow lands. The circle closes on the spot and turns thick and yellow as soon as a tap counts. Tapping just as it closes is a perfect parry, which drops the attacker; an earlier one only pushes them back into the crowd.</li>
     <li>Each parry adds <b>flow</b>. In the Flow pace, more flow brings attackers faster.</li>
     <li><b>Hold</b> with 3 flow or more to <b>strike</b>. It banks your points times your flow, drops half as many enemies as your flow, and calms the crowd down. You can keep holding straight out of a parry.</li>
-    <li>A blow that lands while you are still holding hits you. Any hit costs a heart, all your flow and every point you haven't banked.</li>
+    <li>A blow that lands while you are still holding hits you. Any hit costs a heart. On Normal it also takes half your flow and unbanked points; on Hard it takes them all.</li>
   </ul>
 
   <h2>Worth telling the team</h2>
   <ul>
     <li>Did you ever choose when to strike, or did you only react?</li>
+    <li>Is Normal too easy, too hard, or about right?</li>
     <li>Which pace felt better: Flow, or Read each one?</li>
     <li>Did it feel like being surrounded, and could you tell who was coming next?</li>
   </ul>
@@ -116,45 +118,66 @@
 
   /*
    * Every number worth arguing about. ...Ms = milliseconds. All of them are
-   * first guesses, not team decisions.
+   * first guesses, not team decisions. These are the Normal values; HARD below
+   * lists what Hard changes.
    */
   var DEFAULTS = {
     // ---- The parry (a tap) ----
-    parryActiveMs: 150,   // a press this long before a blow lands still parries it
-    lateGraceMs: 40,      // a press this long after it lands still counts; people press late
-    perfectMs: 60,        // a press this close before the blow is perfect and drops the attacker
+    parryActiveMs: 280,   // a press this long before a blow lands still parries it
+    lateGraceMs: 100,     // a press this long after it lands still counts; people press late
+    perfectMs: 85,        // a press this close before the blow is perfect and drops the attacker
     recoverMs: 90,        // wait after a parry. Short, so a fast stream stays playable
-    whiffMs: 380,         // wait after an empty press. This gap is the whole anti-mash rule
-    whiffFlowLoss: 2,     // flow lost by an empty press
+    whiffMs: 260,         // wait after an empty press. This gap is the whole anti-mash rule
+    whiffFlowLoss: 1,     // flow lost by an empty press
 
     // ---- Flow and the strike (a hold) ----
     // Flow is the answer we are testing to "this is a reflex test, not a
     // game". Each parry adds one. More flow makes a strike pay more and drop
-    // more of the crowd, but also brings attackers faster, and one hit loses
-    // it all. So the player always has a decision: cash in, or ride it.
+    // more of the crowd, but also brings attackers faster, and one hit takes
+    // half of it, or all of it on Hard. So the player
+    // always has a decision: cash in, or ride it.
     // A strike pays (points at risk x flow). Once flow is full, waiting
     // longer pays no better per parry, so never striking is not the answer.
     flowMax: 12,
     strikeMinFlow: 3,     // below this, holding does nothing
-    chargeMs: 420,        // how long to hold. An attack landing meanwhile hits you
+    chargeMs: 360,        // how long to hold. An attack landing meanwhile hits you
     strikeRestMs: 700,    // quiet time after a strike before anyone steps out again
 
     // ---- The crowd ----
     ringSize: 10,         // how many stand around you at once
-    crowd1: 8, crowd2: 15, crowd3: 24,   // how many must fall in each crowd
+    crowd1: 6, crowd2: 11, crowd3: 17,   // how many must fall in each crowd
     playerHealth: 5,
-    hitShieldMs: 800,     // safe time after a hit, so one mistake costs one heart
+    hitShieldMs: 1200,    // safe time after a hit, so one mistake costs one heart
+
+    // How much of the flow and unbanked points one hit takes. At 100 a single
+    // slip wipes out everything, which punishes new players hardest: they are
+    // hit most and would never get to see a strike.
+    hitLossPct: 50,
 
     // ---- Pace ----
-    gapCalmMs: 1050,      // time between blows at zero flow
-    gapFastMs: 480,       // time between blows at full flow
-    gapReadMs: 950,       // "Read each one" pace: never speeds up
-    hesitatePct: 40,      // "Read each one" pace: chance that an attacker stalls mid-swing
+    // The first crowd walks in this much slower, the second half as much, the
+    // third not at all. New players get time to learn the one thing that
+    // matters, when a blow lands, before speed is added.
+    firstSlowPct: 40,
+    gapCalmMs: 1350,      // time between blows at zero flow
+    gapFastMs: 620,       // time between blows at full flow
+    gapReadMs: 1200,      // "Read each one" pace: never speeds up
+    hesitatePct: 30,      // "Read each one" pace: chance that an attacker stalls mid-swing
     doubleGapMs: 340,     // daggers strike twice, this far apart
 
     // ---- Display (read by the page, not by the rules) ----
     showCue: true,
     reduceShake: false
+  };
+
+  /*
+   * Hard is the first version of this prototype, kept so the team can compare.
+   * A playtester called it unforgiving, which is why it is no longer the default.
+   */
+  var HARD = {
+    parryActiveMs: 150, lateGraceMs: 40, perfectMs: 60, whiffMs: 380, whiffFlowLoss: 2, chargeMs: 420,
+    crowd1: 8, crowd2: 15, crowd3: 24, hitShieldMs: 800, hitLossPct: 100, firstSlowPct: 0,
+    gapCalmMs: 1050, gapFastMs: 480, gapReadMs: 950, hesitatePct: 40
   };
 
   /*
@@ -231,7 +254,7 @@
       pace: pace, t: 0,
       health: 0, maxHealth: 0,
       flow: 0, bestFlow: 0,
-      risk: 0,                 // points earned since the last strike; lost on a hit, multiplied by flow on a strike
+      risk: 0,                 // points earned since the last strike; lost on a hit (hitLossPct), multiplied by flow on a strike
       score: 0,                // points banked by striking
       crowd: 0,                // 1..3
       left: 0,                 // how many of this crowd still have to fall
@@ -276,10 +299,13 @@
       return 'sword';
     }
 
+    /** Stretches time in the early crowds; 1 means full speed. */
+    function slowdown() { return 1 + cfg.firstSlowPct / 100 * [1, 0.5, 0][s.crowd - 1]; }
+
     function gapNow() {
-      if (pace === 'read') return cfg.gapReadMs;
+      if (pace === 'read') return cfg.gapReadMs * slowdown();
       var k = Math.min(1, s.flow / cfg.flowMax);
-      return cfg.gapCalmMs + (cfg.gapFastMs - cfg.gapCalmMs) * k;
+      return (cfg.gapCalmMs + (cfg.gapFastMs - cfg.gapCalmMs) * k) * slowdown();
     }
 
     /** With music on, blows only land on half beats. Always rounds later, never earlier. */
@@ -291,7 +317,7 @@
       // Two blows are never closer than one button can answer.
       var floor = cfg.lateGraceMs + cfg.recoverMs + 200;
       var gap = Math.max(floor, gapNow() * phrase[phraseStep++]);
-      var kind = pickKind(), warn = KINDS[kind].warnMs;
+      var kind = pickKind(), warn = KINDS[kind].warnMs * slowdown();
       pending = { kind: kind, warnMs: warn, at: onBeat(Math.max(lastAt + gap, s.t + warn)) };
     }
 
@@ -375,8 +401,9 @@
         if (b.last) sendBack(e, 'absorbed');
         emit('absorbed', { angle: e.angle });
       } else {
-        var lost = s.risk;
-        s.hits++; s.health--; s.lastMissAt = b.at; s.flow = 0; s.risk = 0;
+        var lost = Math.round(s.risk * cfg.hitLossPct / 100);
+        s.hits++; s.health--; s.lastMissAt = b.at; s.risk -= lost;
+        s.flow = Math.floor(s.flow * (1 - cfg.hitLossPct / 100));
         s.shieldUntil = s.t + cfg.hitShieldMs;
         s.press = null;                      // a hit also breaks a charge
         if (b.last) sendBack(e, 'hit');
@@ -390,7 +417,7 @@
       s.whiffs++;
       s.flow = Math.max(0, s.flow - cfg.whiffFlowLoss);
       s.lockedUntil = s.t + cfg.whiffMs;
-      emit('whiff', { flow: s.flow });
+      emit('whiff', { flow: s.flow, early: s.press.offset !== null && s.press.offset < 0 });
     }
 
     /* The parry window ran out. Still holding with enough flow means a charge, not a miss. */
@@ -449,13 +476,14 @@
       if (s.nextCrowdAt < Infinity) return false;      // nobody to parry between crowds
       if ((s.press && (s.press.open || s.press.empty)) || when < s.lockedUntil) { emit('locked', {}); return false; }
       s.presses++;
-      s.press = { at: when, until: when + cfg.parryActiveMs, open: true, held: true, caught: false, empty: false };
+      s.press = { at: when, until: when + cfg.parryActiveMs, open: true, held: true, caught: false, empty: false, offset: null };
       // How far this press was from the nearest blow, for statistics only:
       // negative is early, null means nobody was attacking. A blow that just
       // got through counts for 400 ms, since the press was meant for it.
       var offset = s.blows.length ? when - s.blows[0].at : null;
       var late = s.lastMissAt === null ? Infinity : when - s.lastMissAt;
       if (late <= 400 && (offset === null || late < Math.abs(offset))) offset = late;
+      s.press.offset = offset;
       emit('press', { offsetMs: offset === null ? null : Math.round(offset) });
       advance(when);
       return true;
@@ -525,7 +553,7 @@
   }
 
   // globalThis so the same block works in a browser and under Node.
-  globalThis.SurroundedParry = { DEFAULTS: DEFAULTS, KINDS: KINDS, createGame: createGame, createBot: createBot, makeRng: makeRng, angleBetween: angleBetween };
+  globalThis.SurroundedParry = { DEFAULTS: DEFAULTS, HARD: HARD, KINDS: KINDS, createGame: createGame, createBot: createBot, makeRng: makeRng, angleBetween: angleBetween };
 })();
 </script>
 
@@ -538,7 +566,9 @@
 (function () {
   'use strict';
   var Core = SurroundedParry, DEFAULTS = Core.DEFAULTS, KINDS = Core.KINDS;
-  var STORE_KEY = 'parry-everything.surrounded-parry.v1';
+  // v2: the defaults changed. Settings saved by the first version would have
+  // kept returning players on the old, harder numbers.
+  var STORE_KEY = 'parry-everything.surrounded-parry.v2';
   // 120 beats a minute. Blows land on half beats (250 ms) when music is on.
   var BEAT_MS = 500;
   var $ = function (id) { return document.getElementById(id); };
@@ -548,6 +578,12 @@
   var cfg = {}, choice = { pace: 'flow', music: 'off' }, lastResult = null;
   function toDefaults() { Object.keys(DEFAULTS).forEach(function (k) { cfg[k] = DEFAULTS[k]; }); cfg.reduceShake = calmMotion; }
   toDefaults();
+  /** Normal or Hard, read back from the numbers; Custom once a slider moved one of them. */
+  function difficulty() {
+    var keys = Object.keys(Core.HARD);
+    if (keys.every(function (k) { return cfg[k] === DEFAULTS[k]; })) return 'Normal';
+    return keys.every(function (k) { return cfg[k] === Core.HARD[k]; }) ? 'Hard' : 'Custom';
+  }
   // localStorage can be missing or throw (private windows, sandboxed frames).
   try {
     var saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
@@ -557,7 +593,8 @@
   } catch (e) { /* start from defaults */ }
   function save() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify({ cfg: cfg, pace: choice.pace, music: choice.music })); } catch (e) { /* not remembered */ }
-    $('settings').value = JSON.stringify({ prototype: 'surrounded-parry', pace: choice.pace, music: choice.music, lastResult: lastResult, settings: cfg });
+    if (switches.length) showChoice();      // a slider can turn Normal into Custom
+    $('settings').value = JSON.stringify({ prototype: 'surrounded-parry', difficulty: difficulty(), pace: choice.pace, music: choice.music, lastResult: lastResult, settings: cfg });
   }
 
   // [group, key, label, min, max, step, hint]
@@ -571,6 +608,7 @@
     ['Strike', 'strikeMinFlow', 'Flow needed', 1, 10, 1],
     ['Strike', 'flowMax', 'Most flow you can hold', 4, 20, 1],
     ['Strike', 'strikeRestMs', 'Quiet time after a strike', 0, 2000, 100],
+    ['Pace', 'firstSlowPct', 'First crowd walks in slower by', 0, 100, 5, 'The second crowd gets half of this.'],
     ['Pace', 'gapCalmMs', 'Flow: time between blows, no flow', 600, 2000, 50],
     ['Pace', 'gapFastMs', 'Flow: time between blows, full flow', 340, 1000, 20],
     ['Pace', 'gapReadMs', 'Read each one: time between blows', 500, 2000, 50],
@@ -578,10 +616,13 @@
     ['Crowd', 'crowd1', 'First crowd', 2, 30, 1],
     ['Crowd', 'crowd2', 'Second crowd', 2, 40, 1],
     ['Crowd', 'crowd3', 'Third crowd', 2, 60, 1],
+    ['Crowd', 'hitLossPct', 'Flow and points lost to a hit', 0, 100, 10],
+    ['Crowd', 'hitShieldMs', 'Safe time after a hit', 0, 2500, 100],
     ['Crowd', 'playerHealth', 'Hearts', 1, 10, 1],
     ['Display', 'showCue', 'Show the closing circle', 0, 0, 0, 'Turn it off to fight by watching bodies and swords.'],
     ['Display', 'reduceShake', 'Less shake, flash and slow motion']
   ];
+  var switches = [];
   function buildPanel() {
     var box = $('groups'), sets = {}; box.textContent = '';
     CONTROLS.forEach(function (c) {
@@ -615,7 +656,18 @@
     save();
   }
 
-  var switches = [];
+  /** The difficulty buttons set the numbers they stand for and leave the other sliders alone. */
+  function buildDifficulty() {
+    ['Normal', 'Hard'].forEach(function (name) {
+      var b = document.createElement('button'); b.type = 'button';
+      b.addEventListener('click', function () {
+        newGame();       // close the old fight first, while its own numbers still stand
+        Object.keys(Core.HARD).forEach(function (k) { cfg[k] = name === 'Hard' ? Core.HARD[k] : DEFAULTS[k]; });
+        newGame(); buildPanel(); b.blur();
+      });
+      $('difficultyBar').appendChild(b); switches.push({ el: b, value: name, label: name });
+    });
+  }
   function buildSwitch(barId, field, options) {
     options.forEach(function (o) {
       var b = document.createElement('button'); b.type = 'button';
@@ -625,7 +677,7 @@
   }
   function showChoice() {
     switches.forEach(function (o) {
-      var on = choice[o.field] === o.value;
+      var on = (o.field ? choice[o.field] : difficulty()) === o.value;
       o.el.setAttribute('aria-pressed', on ? 'true' : 'false');
       o.el.textContent = (on ? '\u2713 ' : '') + o.label;
     });
@@ -653,7 +705,7 @@
   // because the switches change them just before the old fight is closed.
   var fight = { pace: 'flow', music: false };
   var telemetry = window.createParryTelemetry?.('surrounded-parry', '1.0.0', function () {
-    return Object.assign({}, cfg, fight);
+    return Object.assign({ difficulty: difficulty() }, cfg, fight);
   });
   if (telemetry) {
     $('stats-notice').hidden = false;
@@ -832,7 +884,7 @@
       }
       dropUntil = S.t + BEAT_MS * 8;
     }
-    else if (name === 'whiff') { sfx.whiff(); word('Nobody there', CX, CY - 95, '#fff3dc', 20); }
+    else if (name === 'whiff') { sfx.whiff(); word(d.early ? 'Too early' : 'Nobody there', CX, CY - 95, '#fff3dc', 20); }
     else if (name === 'hit') {
       sfx.hit(); fx.hurt = 1;
       fx.flash = cfg.reduceShake ? 0.15 : 0.45; fx.flashColor = '#24141d';
@@ -845,7 +897,7 @@
       if (!bot) {
         lastResult = d;
         var li = document.createElement('li');
-        li.textContent = (d.pace === 'flow' ? 'Flow' : 'Read each one') + (d.onBeat ? ', music' : '') + ': ' + (d.won ? 'won' : 'fell in crowd ' + d.crowd) +
+        li.textContent = difficulty() + ', ' + (d.pace === 'flow' ? 'Flow' : 'Read each one') + (d.onBeat ? ', music' : '') + ': ' + (d.won ? 'won' : 'fell in crowd ' + d.crowd) +
           ', ' + d.score + ' points, ' + d.dropped + ' dropped, ' + d.perfect + ' of ' + d.parried + ' parries perfect, ' + d.strikes + ' strikes, ' + d.hits + ' hits, ' + d.whiffs + ' empty taps';
         $('log').insertBefore(li, $('log').firstChild);
         while ($('log').children.length > 6) $('log').removeChild($('log').lastChild);
@@ -1099,8 +1151,11 @@
       ctx.globalAlpha = i ? 0.45 : 1;
       oval(c.x, c.y, 7, 7, INK); oval(c.x, c.y, 4.5, 4.5, '#fff');
       var r = 7 + Math.max(0, k) * 44;
-      ctx.strokeStyle = INK; ctx.lineWidth = i ? 5 : 8; ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.stroke();
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = i ? 2 : 4; ctx.stroke();
+      // Thick and yellow from the moment a tap counts. Without this the window
+      // is invisible, and players wait for the circle to close completely.
+      var open = !i && b.at - S.t <= cfg.parryActiveMs;
+      ctx.strokeStyle = INK; ctx.lineWidth = i ? 5 : open ? 13 : 8; ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = open ? '#ffe14a' : '#fff'; ctx.lineWidth = i ? 2 : open ? 8 : 4; ctx.stroke();
       ctx.globalAlpha = 1;
     });
   }
@@ -1215,6 +1270,7 @@
     requestAnimationFrame(frame);
   }
 
+  buildDifficulty();
   buildSwitch('paceBar', 'pace', [['flow', 'Flow: faster as you build up'], ['read', 'Read each one: steady, with stalled swings']]);
   buildSwitch('musicBar', 'music', [['off', 'Off'], ['on', 'Synth and lute, blows on the beat']]);
   showChoice(); buildPanel(); layout(); newGame();
