@@ -884,15 +884,51 @@
   }
 
   // ---- Input ---------------------------------------------------------------
+  /*
+   * Space belongs to the game. Keys go to whatever was clicked last, so a
+   * clicked slider or the Tuning heading used to keep Space for itself until
+   * the arena was clicked. Two rules fix that:
+   *   - controls let go of the keyboard as soon as the mouse or finger is done
+   *   - during a fight Space always parries, whatever has the focus
+   * A control reached with the Tab key keeps its normal Space between fights,
+   * so the page still works without a mouse.
+   */
+  function letGo() {
+    var el = document.activeElement;
+    if (el && el !== document.body && el.blur) el.blur();
+  }
+  ['pointerup', 'click'].forEach(function (type) {
+    // After the control's own handlers, and not for clicks that the keyboard
+    // made (detail 0), which would throw Tab users back to the top.
+    window.addEventListener(type, function (e) { if (type === 'pointerup' || e.detail) setTimeout(letGo, 0); });
+  });
+  // Shown inside another page, such as the private preview, this page gets no
+  // keys at all until it has the focus. Ask for it on load and whenever the
+  // pointer comes in. Some browsers refuse without a click, so the arena
+  // also says so (see keysElsewhere).
+  function takeKeys() { try { window.focus(); } catch (e) { /* a click will do it */ } }
+  document.documentElement.addEventListener('pointerenter', takeKeys);
+  window.addEventListener('pointerdown', takeKeys);
+  takeKeys();
+  var hasMouse = !!(window.matchMedia && matchMedia('(pointer: fine)').matches);
+  function keysElsewhere() { return hasMouse && !document.hasFocus(); }
+
   window.addEventListener('keydown', function (e) {
-    var tag = e.target && e.target.tagName;
-    if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SUMMARY') return;
-    // A button reached with Tab keeps its normal Space behaviour.
-    if (e.code === 'Space') { if (tag === 'BUTTON') return; e.preventDefault(); if (!e.repeat) down(); }
-    else if (e.code === 'KeyR' && !e.ctrlKey && !e.metaKey) newGame();
+    if (e.ctrlKey || e.metaKey || e.altKey) return;       // browser shortcuts
+    var tag = e.target && e.target.tagName, fighting = S.mode === 'playing' && !bot;
+    if (e.code === 'Space') {
+      if (!fighting && (tag === 'BUTTON' || tag === 'INPUT' || tag === 'SUMMARY')) return;
+      e.preventDefault();                                 // no scrolling, no button press
+      if (!e.repeat) down();                              // holding is one press, not many
+    }
+    else if (e.code === 'KeyR') newGame();
     else if (e.code === 'KeyM') setMuted(!muted);
   });
-  window.addEventListener('keyup', function (e) { if (e.code === 'Space') up(); });
+  window.addEventListener('keyup', function (e) {
+    if (e.code !== 'Space' || !pressed) return;
+    e.preventDefault();                                   // Firefox presses a focused button on key-up
+    up();
+  });
   // Losing focus mid-hold never sends a key-up, so treat it as letting go.
   window.addEventListener('blur', up);
   canvas.addEventListener('pointerdown', function (e) {
@@ -1106,6 +1142,7 @@
 
   function drawOverlay() {
     if (S.mode === 'playing') {
+      if (!bot && keysElsewhere()) text('Click here so Space works', CX, H - 18, tall ? 24 : 18, tall ? CREAM : INK, 'center', 600);
       if (bot) text('Watching. Tap to take over', CX, H - 18, tall ? 24 : 18, tall ? CREAM : INK, 'center', 600);
       if (fx.bannerLife > 0) { ctx.globalAlpha = Math.min(1, fx.bannerLife * 2); text(fx.banner, CX, CY + 84 * UNIT, tall ? 30 : 28, INK, 'center'); ctx.globalAlpha = 1; }
       return;
@@ -1116,7 +1153,7 @@
       text('They come one at a time', CX, y, 40 * k, '#fff', 'center');
       text('Tap as each blow lands to parry and build flow.', CX, y + 42 * k, 21 * k, CREAM, 'center', 500);
       text('Hold to spend your flow on a strike.', CX, y + 72 * k, 21 * k, CREAM, 'center', 500);
-      text('Space, click or tap to start', CX, y + 124 * k, 23 * k, '#ffe14a', 'center');
+      text(keysElsewhere() ? 'Click here to start, then use Space' : 'Space, click or tap to start', CX, y + 124 * k, 23 * k, '#ffe14a', 'center');
     } else {
       var d = game.summary();
       text(d.won ? 'Last one standing' : 'They got you', CX, y, 40 * k, '#fff', 'center');
