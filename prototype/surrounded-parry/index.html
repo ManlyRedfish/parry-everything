@@ -79,6 +79,7 @@
   <h2>How it works</h2>
   <ul>
     <li><b>Tap</b> Space, the mouse or the screen as a blow lands. The circle closes on the spot and turns thick and yellow as soon as a tap counts. Tapping just as it closes is a perfect parry, which drops the attacker; an earlier one only pushes them back into the crowd.</li>
+    <li>Whoever strikes next has a <b>white outline</b> and an arrow overhead, and a path on the sand shows which side they come from. Two arrows mean two blows. The path turns yellow when a tap counts.</li>
     <li>Each parry adds <b>flow</b>. In the Flow pace, more flow brings attackers faster.</li>
     <li><b>Hold</b> with 3 flow or more to <b>strike</b>. It banks your points times your flow, drops half as many enemies as your flow, and calms the crowd down. You can keep holding straight out of a parry.</li>
     <li>A blow that lands while you are still holding hits you. Any hit costs a heart. On Normal it also takes half your flow and unbanked points; on Hard it takes them all.</li>
@@ -165,6 +166,10 @@
 
     // ---- Display (read by the page, not by the rules) ----
     showCue: true,
+    // Lights up whoever strikes next and the side they come from. Players said
+    // they could not tell which enemy was swinging, or from where. Kept as a
+    // switch so the team can compare with and without it.
+    showTarget: true,
     reduceShake: false
   };
 
@@ -617,6 +622,7 @@
     ['Crowd', 'hitShieldMs', 'Safe time after a hit', 0, 2500, 100],
     ['Crowd', 'playerHealth', 'Hearts', 1, 10, 1],
     ['Display', 'showCue', 'Show the closing circle', 0, 0, 0, 'Turn it off to fight by watching bodies and swords.'],
+    ['Display', 'showTarget', 'Light up who strikes next', 0, 0, 0, 'The white outline, the arrow and the path on the sand.'],
     ['Display', 'reduceShake', 'Less shake, flash and slow motion']
   ];
   var switches = [];
@@ -817,13 +823,17 @@
   var clock = 0, lastFrame = performance.now(), rate = 1, slowUntil = 0;
   var fx, pressed = false;
   function resetFx() {
-    fx = { flash: 0, flashColor: '#fff', shake: 0, sparks: [], words: [], fallen: [], face: 0, slash: 0, perfect: false, spin: 0, hurt: 0, endedAt: 0, banner: '', bannerLife: 0 };
+    fx = { flash: 0, flashColor: '#fff', shake: 0, sparks: [], words: [], fallen: [], face: 0, slash: 0, perfect: false, spin: 0, hurt: 0, hitFrom: 0, endedAt: 0, banner: '', bannerLife: 0 };
   }
   function word(text, x, y, color, size) { fx.words.push({ text: text, x: x, y: y, life: 1, color: color, size: size || 24 }); }
   /** Screen position at a direction, k = 0 at the frog and 1 on the ring. */
   function at(angle, k) { return { x: CX + Math.cos(angle) * RX * k, y: CY + Math.sin(angle) * RY * k }; }
   /** Where swords meet: a fixed distance from the frog in every direction. */
-  function contact(angle) { return { x: CX + Math.cos(angle) * 62 * UNIT, y: CY - 24 + Math.sin(angle) * 44 * UNIT }; }
+  function contact(angle) {
+    // Further out behind the frog, or its hat would cover the meeting point.
+    var up = Math.max(0, -Math.sin(angle));
+    return { x: CX + Math.cos(angle) * 62 * UNIT, y: CY - 24 + Math.sin(angle) * (44 + up * 32) * UNIT };
+  }
 
   function onEvent(name, d) {
     if (REPORTED[name]) {
@@ -860,7 +870,7 @@
     }
     else if (name === 'whiff') { sfx.whiff(); word(d.early ? 'Too early' : 'Nobody there', CX, CY - 95, '#fff3dc', 20); }
     else if (name === 'hit') {
-      sfx.hit(); fx.hurt = 1;
+      sfx.hit(); fx.hurt = 1; fx.hitFrom = d.angle;
       fx.flash = cfg.reduceShake ? 0.15 : 0.45; fx.flashColor = '#24141d';
       if (!cfg.reduceShake) fx.shake = 12;
       word(d.lost ? 'Lost ' + d.lost : 'Hit', CX, CY - 95, '#ffffff', 28);
@@ -997,7 +1007,10 @@
    * players could not read an attack whose weapon never moved.
    */
   function pose(e) {
-    var near = 0.3, k = 1, arm = 0, since = S.t - e.since, b;
+    // An attacker coming from behind the frog stops further out. At the same
+    // distance as everyone else, the frog and its hat hid half of them, and
+    // those were the blows players never saw coming.
+    var behind = Math.max(0, -Math.sin(e.angle)) * 0.24, near = 0.3 + behind, k = 1, arm = 0, since = S.t - e.since, b;
     if (e.mode === 'enter') k = mix(1.5, 1, ease(since / 600));
     else if (e.mode === 'back') { k = mix(near, 1, ease(since / 600)); if (e.why === 'parried') arm = 1 - clamp01(since / 400); }
     else if (e.mode === 'attack' && (b = blowOf(e))) {
@@ -1005,8 +1018,8 @@
       if (b.kind === 'daggers' && b.last && S.blows.every(function (o) { return o.enemy !== e || o === b; })) {
         k = near; arm = 1 + ease(1 - left / 200);             // second stab, already close
       } else if (b.kind === 'spear') {
-        k = mix(1, 0.72, ease(p / 0.45)); arm = ease(p / 0.45);
-        k = mix(k, 0.42, ease(1 - left / 190)); arm += ease(1 - left / 190);
+        k = mix(1, 0.72 + behind / 2, ease(p / 0.45)); arm = ease(p / 0.45);
+        k = mix(k, 0.42 + behind * 0.7, ease(1 - left / 190)); arm += ease(1 - left / 190);
       } else if (b.kind === 'hesitate') {
         k = mix(1, near, ease(p / 0.45)); arm = ease(p / 0.45) + ease(1 - left / 130);
       } else { k = mix(1, near, ease(p / 0.85)); arm = ease(p / 0.6) + ease(1 - left / 170); }
@@ -1016,7 +1029,7 @@
   }
 
   /** A hooded rat: original placeholder shapes, mostly one dark silhouette. */
-  function drawRat(x, y, angle, kind, arm, hot, seed, lean) {
+  function drawRat(x, y, angle, kind, arm, hot, seed, lean, target, faded) {
     var dir = Math.cos(angle) > 0 ? -1 : 1, bob = Math.sin(S.t / 260 + seed * 2.1) * 1.5;
     ctx.save(); ctx.translate(x, y); ctx.scale(UNIT, UNIT);
     oval(0, 2, 22, 7, 'rgba(36,20,29,0.28)');
@@ -1025,8 +1038,21 @@
     // Tail, cloak, hood, ears, snout. Faces right; scale flips it to the frog.
     ctx.strokeStyle = '#8b4a4f'; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
     ctx.beginPath(); ctx.moveTo(-12, -4); ctx.quadraticCurveTo(-30, 2, -32, -16); ctx.stroke();
-    ctx.fillStyle = hot ? '#4b2036' : INK;
-    ctx.beginPath(); ctx.moveTo(-19, 0); ctx.quadraticCurveTo(-18, -36, -4, -48); ctx.quadraticCurveTo(14, -46, 19, 0); ctx.closePath(); ctx.fill();
+    function cloak() { ctx.beginPath(); ctx.moveTo(-19, 0); ctx.quadraticCurveTo(-18, -36, -4, -48); ctx.quadraticCurveTo(14, -46, 19, 0); ctx.closePath(); }
+    if (target) {
+      // The outline is the same silhouette painted first, a little larger.
+      // Ink outside white, because white alone fades into the sand.
+      [[INK, 15], ['#fff', 10]].forEach(function (o) {
+        ctx.strokeStyle = o[0]; ctx.lineWidth = o[1]; ctx.lineJoin = 'round'; cloak(); ctx.stroke();
+        var g = o[1] / 2;
+        oval(1, -46, 14 + g, 13 + g, o[0]); oval(-8, -58, 6 + g, 7 + g, o[0]); oval(6, -59, 6 + g, 7 + g, o[0]);
+        ctx.beginPath(); ctx.moveTo(7, -50); ctx.lineTo(25, -41); ctx.lineTo(7, -37); ctx.closePath(); ctx.stroke();
+      });
+    }
+    // The waiting crowd is paler than the attackers. When every rat was the
+    // same near-black, one stepping out of ten was easy to miss.
+    ctx.fillStyle = hot ? '#4b2036' : faded ? '#85625f' : INK;
+    cloak(); ctx.fill();
     oval(1, -46, 14, 13, ctx.fillStyle);
     oval(-8, -58, 6, 7, ctx.fillStyle); oval(6, -59, 6, 7, ctx.fillStyle); oval(6, -58, 3, 4, '#8b4a4f');
     ctx.fillStyle = '#8c7480'; ctx.beginPath(); ctx.moveTo(7, -50); ctx.lineTo(25, -41); ctx.lineTo(7, -37); ctx.closePath(); ctx.fill();
@@ -1036,6 +1062,43 @@
     ctx.fillStyle = RED; ctx.fillRect(-13, -25, 29, 5);
     ctx.restore(); ctx.restore();
     drawWeapon(x, y - 26 * UNIT, angle, kind, arm, hot);
+  }
+
+  /**
+   * Arrows over the head of whoever strikes next, one for each blow they have
+   * left. Shape and count carry the message, not only colour.
+   */
+  function drawArrows(x, y, count, open) {
+    var hop = cfg.reduceShake ? 0 : Math.abs(Math.sin(S.t / 130)) * 5;
+    ctx.save(); ctx.translate(x, y - 84 * UNIT - hop); ctx.scale(UNIT, UNIT);
+    for (var i = 0; i < count; i++) {
+      var dx = (i - (count - 1) / 2) * 30;
+      ctx.beginPath(); ctx.moveTo(dx - 13, -16); ctx.lineTo(dx + 13, -16); ctx.lineTo(dx, 3); ctx.closePath();
+      ctx.fillStyle = open ? '#ffe14a' : '#fff'; ctx.strokeStyle = INK; ctx.lineWidth = 5; ctx.lineJoin = 'round'; ctx.stroke(); ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /** A path on the sand from the ring to the frog, for the side a blow comes from. */
+  function drawPath(angle, fill, alpha) {
+    var far = at(angle, 1), dx = far.x - CX, dy = far.y - CY, len = Math.hypot(dx, dy);
+    // Narrow at the ring and wide at the frog's feet would read as the frog
+    // attacking, so it narrows toward the frog, like an arrow pointing at it.
+    var nx = -dy / len, ny = dx / len, a = 27 * UNIT, b = 9 * UNIT, sx = CX + dx * 0.13, sy = CY + dy * 0.13;
+    ctx.globalAlpha = alpha; ctx.beginPath();
+    ctx.moveTo(far.x + nx * a, far.y + ny * a); ctx.lineTo(sx + nx * b, sy + ny * b); ctx.lineTo(sx - nx * b, sy - ny * b); ctx.lineTo(far.x - nx * a, far.y - ny * a);
+    ctx.closePath(); ctx.fillStyle = fill; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.lineJoin = 'round'; ctx.stroke(); ctx.globalAlpha = 1;
+  }
+
+  /** True once a tap would parry the blow that lands next. */
+  function tapCounts(b) { return b.at - S.t <= cfg.parryActiveMs; }
+
+  /** Marks on the sand, under everyone's feet. Only the next blow gets one, so there is never a choice of two. */
+  function drawPaths() {
+    if (!cfg.showTarget || S.mode !== 'playing') return;
+    if (fx.hurt > 0) drawPath(fx.hitFrom, RED, fx.hurt);       // where the hit you just took came from
+    var b = S.blows[0];
+    if (b) drawPath(b.enemy.angle, tapCounts(b) ? '#ffe14a' : '#fff', 0.35 + 0.55 * clamp01((S.t - b.enemy.since) / 250));
   }
 
   /** The weapon points at the frog when the blow lands, from any side. */
@@ -1117,7 +1180,9 @@
    */
   function drawCues() {
     if (!cfg.showCue) return;
-    S.blows.slice(0, 2).forEach(function (b, i) {
+    // With the next attacker lit up, only that blow gets a circle. Two circles
+    // at once pulled the eye to the wrong side.
+    S.blows.slice(0, cfg.showTarget ? 1 : 2).forEach(function (b, i) {
       var k = (b.at - S.t) / 500;
       if (k > 1) return;
       var c = contact(b.enemy.angle);
@@ -1126,7 +1191,7 @@
       var r = 7 + Math.max(0, k) * 44;
       // Thick and yellow from the moment a tap counts. Without this the window
       // is invisible, and players wait for the circle to close completely.
-      var open = !i && b.at - S.t <= cfg.parryActiveMs;
+      var open = !i && tapCounts(b);
       ctx.strokeStyle = INK; ctx.lineWidth = i ? 5 : open ? 13 : 8; ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.stroke();
       ctx.strokeStyle = open ? '#ffe14a' : '#fff'; ctx.lineWidth = i ? 2 : open ? 8 : 4; ctx.stroke();
       ctx.globalAlpha = 1;
@@ -1195,11 +1260,15 @@
     ctx.save();
     if (fx.shake > 0.3) ctx.translate((Math.random() - 0.5) * fx.shake, (Math.random() - 0.5) * fx.shake);
     drawScene();
+    drawPaths();
     // Painted back to front, frog included, so near figures overlap far ones.
+    var next = cfg.showTarget && S.mode === 'playing' && S.blows[0] ? S.blows[0] : null;
     var list = S.ring.map(function (e) { var p = pose(e); return { y: p.y, draw: function () {
-      var b = blowOf(e);
+      var b = blowOf(e), target = !!next && next.enemy === e;
       if (b && b.kind === 'daggers' || e.mode !== 'attack' && e.kind === 'daggers') drawWeapon(p.x, p.y - 20 * UNIT, e.angle, 'daggers', Math.max(0, p.arm - 0.3), !!b);
-      drawRat(p.x, p.y, e.angle, e.kind || 'sword', p.arm, !!b, e.id, e.mode === 'back' && e.why === 'parried' ? (Math.cos(e.angle) > 0 ? 1 : -1) * 0.5 * (1 - clamp01((S.t - e.since) / 450)) : 0);
+      drawRat(p.x, p.y, e.angle, e.kind || 'sword', p.arm, !!b, e.id, e.mode === 'back' && e.why === 'parried' ? (Math.cos(e.angle) > 0 ? 1 : -1) * 0.5 * (1 - clamp01((S.t - e.since) / 450)) : 0,
+        target, cfg.showTarget && S.mode === 'playing' && e.mode !== 'attack');
+      if (target) drawArrows(p.x, p.y, S.blows.filter(function (o) { return o.enemy === e; }).length, tapCounts(next));
     } }; });
     list.push({ y: CY, draw: drawFrog });
     fx.fallen.forEach(function (f) { list.push({ y: f.y, draw: function () {

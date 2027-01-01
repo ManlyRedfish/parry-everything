@@ -16,6 +16,12 @@ Open `index.html` in any modern browser. Nothing to install or build.
 
 A frog stands in a ring of hooded rats. They step in one after another, each from a different side, and the frog turns to face them by itself. Clear three crowds to win. "Watch it play" shows both uses of the button.
 
+## Who strikes next
+
+Playtesters could not tell which enemy was swinging, or from where. So the next attacker has a white outline and an arrow overhead (two arrows mean two blows), and a path on the sand shows the side they come from. The path turns yellow when a tap counts, and a hit leaves a red path where it came from. The waiting crowd is paler, and attackers behind the frog stop further out so its hat does not hide them.
+
+None of this changes the rules or the timing. "Light up who strikes next" under Tuning turns the cues off for comparison.
+
 ## How it tries to be more than reflexes
 
 - Each parry adds one **flow** and puts points at risk. More flow brings attackers faster.
