@@ -2,6 +2,8 @@
 
 A one-file browser toy for feeling out the core of Parry Everything: one arena, one sword enemy with a readable windup, one parry button, hit and miss feedback, and a restart.
 
+A sibling version with a frog and a reflected fireball is in [`../frog-fireball/`](../frog-fireball/).
+
 **This is not the game and does not choose the engine.** It exists so the team has something to play and argue about while the decisions in `docs/GAME_DESIGN.md` are still open. Delete the folder once it has served that purpose.
 
 ## Play

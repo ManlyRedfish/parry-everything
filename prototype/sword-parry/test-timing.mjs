@@ -18,7 +18,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 
-const html = readFileSync(fileURLToPath(new URL('./index.html', import.meta.url)), 'utf8');
+// Optional argument: another prototype's index.html that shares this core
+// block, for example  node prototype/sword-parry/test-timing.mjs prototype/frog-fireball/index.html
+const target = process.argv[2] || fileURLToPath(new URL('./index.html', import.meta.url));
+const html = readFileSync(target, 'utf8');
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/);
 assert.ok(core, 'index.html must contain a <script id="core"> block');
 new Function(core[1])();
@@ -133,4 +136,4 @@ same('health 1 loses on first miss', { ...BASE, playerHealth: 1 }, [], 2300, ['h
   checks++;
 }
 
-console.log(`ok: ${checks} timing checks passed across ${FRAME_RATES.length} frame rates`);
+console.log(`ok: ${checks} timing checks passed across ${FRAME_RATES.length} frame rates (${target})`);
