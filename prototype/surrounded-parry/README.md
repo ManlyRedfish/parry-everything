@@ -19,8 +19,8 @@ A frog stands in a ring of hooded rats. They step in one after another, each fro
 ## How it tries to be more than reflexes
 
 - Each parry adds one **flow** and puts points at risk. More flow brings attackers faster.
-- **Holding** for 420 ms spends the flow on a strike: it banks points x flow, drops half as many enemies as your flow, and calms the crowd.
-- A blow that lands during the hold hits you. Any hit costs a heart, all flow and every unbanked point.
+- **Holding** for about a third of a second spends the flow on a strike: it banks points x flow, drops half as many enemies as your flow, and calms the crowd.
+- A blow that lands during the hold hits you. Any hit costs a heart, plus half the flow and unbanked points on Normal, or all of them on Hard.
 - So the player keeps choosing: cash in now, or ride it a little longer. Each run of attacks ends in a longer gap, the safest moment to hold.
 - A perfect parry drops the attacker. A looser one only pushes them back into the crowd.
 
@@ -28,7 +28,8 @@ A frog stands in a ring of hooded rats. They step in one after another, each fro
 
 | Switch | Options |
 | --- | --- |
-| Pace | **Flow**: gaps shrink from 1050 to 480 ms as flow builds. **Read each one**: steady 950 ms gaps, but some attackers stall mid-swing. |
+| Difficulty | **Normal** (default): wide window, a slower first crowd, smaller crowds. **Hard**: the first version, which a playtester called unforgiving. |
+| Pace | **Flow**: gaps shrink as flow builds (1350 to 620 ms on Normal, 1050 to 480 on Hard). **Read each one**: steady gaps, but some attackers stall mid-swing. |
 | Music | **Off** (default). **Synth and lute**: blows land on the beat at 120 BPM, layers join as flow builds, drums drop out while you hold, and the strike is the drop. |
 
 Also try turning off the closing circle under Tuning, to fight by watching bodies and swords. All numbers are first guesses.
@@ -41,7 +42,7 @@ node prototype/surrounded-parry/test-timing.mjs
 
 Needs Node 18 or newer. It checks that an accurate player is never hit, that results match at 20, 60 and 240 frames per second, that blows are never closer than one button can answer, that attackers keep changing sides, the window edges, the hold, and that idling and mashing lose.
 
-It also plays 4,800 simulated fights with imperfect timing. With steady hands (+/-30 ms), striking at 10 flow scores about three times as much as striking at 3, and never striking scores worst. With shaky hands (+/-60 ms), riding to 10 wins less often (35% against 42%). Simulated players don't get flustered, so the real risk is probably bigger.
+It also plays simulated fights with imperfect timing. On Hard, with steady hands (+/-30 ms), striking at 10 flow scores about three times as much as striking at 3, and never striking scores worst. With shaky hands (+/-60 ms), riding to 10 wins less often (35% against 42%). With looser hands (+/-90 ms), Normal is won 89% of the time and Hard never. Simulated players don't get flustered, so the real risk is probably bigger.
 
 Not covered: whether it is fun, and how the music sounds. Nobody had listened to it when this was written.
 
