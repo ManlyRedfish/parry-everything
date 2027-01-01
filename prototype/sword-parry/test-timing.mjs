@@ -35,6 +35,9 @@ const BASE = {
   recoveryMs: 500, staggerMs: 500,
   parryActiveMs: 150, lateGraceMs: 40, parryCooldownMs: 350, perfectMs: 50,
   hitStopMs: 90, hitStopOnHitMs: 50, playerHealth: 3, parriesToWin: 3,
+  // Only read by the frog prototype's core (ignored by the sword one).
+  // Switched off here so the shared expectations below hold for both.
+  perfectDamage: 1, perfectHitStopMs: 90, speedUpPct: 0, minWindupMs: 450,
 };
 
 /**
@@ -134,6 +137,41 @@ same('health 1 loses on first miss', { ...BASE, playerHealth: 1 }, [], 2300, ['h
   assert.equal(state.mode, 'lost');
   assert.equal(state.parries, 0);
   checks++;
+}
+
+// ---- Frog prototype only: perfect damage, combo and speed-up -------------
+if ('perfectDamage' in DEFAULTS) {
+  // Perfects do double damage: 2 perfects (4 damage) beat 3 health, where
+  // the shared run above needed 3. Second impact: 2000 + 90 freeze + 500
+  // stagger + 1000 idle + 1000 windup = 4590.
+  same('perfect damage ends the fight sooner', { ...BASE, perfectDamage: 2 },
+    [1980, 4570], 6000, ['parried!@-20', 'parried!@-20', 'won']);
+
+  // Speed-up: after one reflect the next windup is 20% shorter (800 ms), so
+  // the second impact is at 4590 - 200 = 4390. A press timed for the old
+  // speed (4490) is now too late; one timed for the new speed works.
+  const FAST = { ...BASE, speedUpPct: 20, parriesToWin: 5 };
+  same('speed-up moves the next impact earlier', FAST, [1900, 4290], 4700,
+    ['parried@-100', 'parried@-100']);
+  same('old timing is late after speed-up', FAST, [1900, 4490], 4700,
+    ['parried@-100', 'hit@100']);
+
+  // The floor holds: 90% faster per combo would be 100 ms, but minWindupMs
+  // keeps it at 450, so the second impact is at 2000+90+500+1000+450 = 4040.
+  same('speed-up respects the floor', { ...BASE, speedUpPct: 90, parriesToWin: 5 },
+    [1900, 3940], 4400, ['parried@-100', 'parried@-100']);
+
+  // Combo counts reflects in a row and a hit resets it (and the speed).
+  for (const f of FRAME_RATES) {
+    const { state } = run(FAST, f, [1900, 4290], 6400);
+    // Third attack (unpressed) lands at 4390+90+500+1000+640 = 6620, so at
+    // 6400 the combo is still 2; by 7000 the hit has reset it.
+    assert.equal(state.combo, 2, `combo is 2 at ${f} ms frames`);
+    const later = run(FAST, f, [1900, 4290], 7000).state;
+    assert.equal(later.combo, 0, `hit resets combo at ${f} ms frames`);
+    assert.equal(later.bestCombo, 2, `best combo kept at ${f} ms frames`);
+    checks++;
+  }
 }
 
 console.log(`ok: ${checks} timing checks passed across ${FRAME_RATES.length} frame rates (${target})`);

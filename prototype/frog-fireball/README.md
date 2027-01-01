@@ -17,7 +17,14 @@ Or download `index.html` and open it. Space, left click or tap to start and to r
 - New slider: **Fireball flight time**. Short means a long charge then a fast shot; long means a slow ball to track. The rest of the windup is the charge.
 - Default windup is 1200 ms instead of 900 ms, because a ranged attack has two beats to show.
 
-The timing rules are the same code as the sword version, so its test covers this file too:
+## Feel experiments (all on sliders, none decided)
+
+- **Perfect reflect**: a press within the perfect window (default 50 ms) does 2 damage instead of 1, with a longer freeze, a bigger flash and a bigger returning fireball. Set "Perfect damage" to 1 to switch the bonus off.
+- **Combo counter**: counts reflects in a row. Taking a hit resets it. The best combo shows on the result screen.
+- **Speed-up**: each reflect in the combo makes the next attack 8% faster, down to a floor of 450 ms. A hit resets the speed along with the combo, so the game eases off when the player is struggling. Set "Speed-up per combo" to 0 to switch it off.
+- The enemy now has a health bar (default 10) instead of five pips, so a run lasts long enough to feel the speed-up.
+
+The timing rules started as the same code as the sword version, and the shared test covers this file too, including the three additions above:
 
 ```
 node prototype/sword-parry/test-timing.mjs prototype/frog-fireball/index.html

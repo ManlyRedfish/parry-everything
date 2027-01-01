@@ -80,7 +80,7 @@
   <ol id="log" reversed></ol>
 
   <h2>Tuning</h2>
-  <p class="hint">Sliders apply straight away and are remembered in this browser. Health and parries-to-win apply from the next restart. All times are in milliseconds (1000 ms = 1 second).</p>
+  <p class="hint">Sliders apply straight away and are remembered in this browser. Player health and enemy health apply from the next restart. All times are in milliseconds (1000 ms = 1 second).</p>
   <div class="groups" id="groups"></div>
   <div class="bar">
     <button id="reset" type="button">Reset to defaults</button>
@@ -163,8 +163,28 @@
     // Hits the player can take. 1 means any miss ends the run, which is the
     // "restart on failure" option from the design document.
     playerHealth: 3,
-    // Successful parries needed to beat the enemy.
-    parriesToWin: 5,
+    // Enemy health: damage needed to win. A normal reflect does 1 and a
+    // perfect does perfectDamage. (The name is kept from the sword version so
+    // the shared test and saved settings keep working.) Higher than the
+    // sword's 5 so a run lasts long enough for the speed-up to be felt.
+    parriesToWin: 10,
+
+    // --- Perfects, combo and speed-up (feel experiments) ------------------
+    // Damage from a perfect reflect (a press within perfectMs of impact).
+    // 2 means tight timing ends the fight twice as fast, which rewards
+    // skill without making normal reflects feel bad. 1 = no bonus.
+    perfectDamage: 2,
+    // Freeze on a perfect reflect. Longer than hitStopMs so a perfect is
+    // felt, not just read. Above ~250 ms it starts to feel like lag.
+    perfectHitStopMs: 160,
+    // Each reflect in a row (the combo) makes the next attack this many
+    // percent faster, compounding. A hit resets the combo and therefore the
+    // speed, so the game eases off exactly when the player is struggling.
+    // 0 turns the speed-up off.
+    speedUpPct: 8,
+    // The sped-up windup never drops below this, so a long combo ends up at
+    // a hard but readable pace instead of an impossible one.
+    minWindupMs: 450,
 
     // --- Feel and accessibility -------------------------------------------
     // The whole game freezes for this long on a parry or a hit. The pause is
@@ -207,7 +227,9 @@
       mode: 'ready',        // 'ready' | 'playing' | 'won' | 'lost'
       // Shown on the title screen before start() sets the real value.
       health: Math.max(1, Math.round(cfg.playerHealth)),
-      parries: 0,
+      parries: 0,           // damage dealt to the enemy so far
+      combo: 0,             // reflects in a row since the last hit taken
+      bestCombo: 0,         // highest combo this run
       hitStopLeft: 0,       // real ms of freeze still to serve
       attack: {
         phase: 'idle',      // 'idle' | 'windup' | 'grace' | 'recovery'
@@ -216,6 +238,8 @@
         windupStart: 0,     // kept after the attack resolves for the debug bar
         impactAt: 0,        // exact simulated time the attack lands
         outcome: null,      // 'parried' | 'hit' for the latest resolved attack
+        perfect: false,     // whether the latest parry was a perfect
+        speed: 1,           // this attack's windup as a fraction of windupMs
         count: 0
       },
       parry: {
@@ -239,6 +263,8 @@
       // encounter that is already over.
       s.health = Math.max(1, Math.round(cfg.playerHealth));
       s.parries = 0;
+      s.combo = 0;
+      s.bestCombo = 0;
       s.hitStopLeft = 0;
       s.lastHit = null;
       s.parry.pressAt = -Infinity;
@@ -246,6 +272,7 @@
       var a = s.attack;
       a.phase = 'idle'; a.phaseStart = 0; a.phaseEnd = cfg.idleMs;
       a.windupStart = 0; a.impactAt = 0; a.outcome = null; a.count = 0;
+      a.perfect = false; a.speed = 1;
     }
 
     /** The one rule that decides a parry. See the header comment. */
@@ -258,15 +285,19 @@
       var a = s.attack;
       // Negative = pressed before impact, positive = pressed after it.
       var offset = s.parry.pressAt - a.impactAt;
-      s.parries += 1;
-      s.hitStopLeft = cfg.hitStopMs;
-      a.phase = 'recovery'; a.outcome = 'parried';
+      var perfect = Math.abs(offset) <= cfg.perfectMs;
+      var damage = perfect ? Math.max(1, Math.round(cfg.perfectDamage)) : 1;
+      s.parries += damage;
+      s.combo += 1;
+      if (s.combo > s.bestCombo) s.bestCombo = s.combo;
+      s.hitStopLeft = perfect ? cfg.perfectHitStopMs : cfg.hitStopMs;
+      a.phase = 'recovery'; a.outcome = 'parried'; a.perfect = perfect;
       a.phaseStart = s.t; a.phaseEnd = s.t + cfg.staggerMs;
       // A clean parry clears the cooldown. Without this, a success would
       // leave the player locked out exactly like a whiff, which punishes
       // the right answer and would break fast follow-up attacks later.
       s.parry.lockedUntil = s.t;
-      emit('parried', { offset: offset, perfect: Math.abs(offset) <= cfg.perfectMs, index: a.count });
+      emit('parried', { offset: offset, perfect: perfect, damage: damage, combo: s.combo, index: a.count });
       if (s.parries >= Math.max(1, Math.round(cfg.parriesToWin))) {
         s.mode = 'won';
         emit('won', {});
@@ -280,11 +311,15 @@
       var pressed = s.parry.pressAt >= a.windupStart;
       var offset = pressed ? s.parry.pressAt - a.impactAt : null;
       s.health -= 1;
+      // Any hit ends the combo. A whiffed press that is not punished by a
+      // hit does not, so the counter tracks "attacks survived cleanly".
+      var lostCombo = s.combo;
+      s.combo = 0;
       s.hitStopLeft = cfg.hitStopOnHitMs;
       a.phase = 'recovery'; a.outcome = 'hit';
       a.phaseStart = s.t; a.phaseEnd = s.t + cfg.recoveryMs;
       s.lastHit = { impactAt: a.impactAt, reported: pressed, freeze: cfg.hitStopOnHitMs };
-      emit('hit', { offset: offset, index: a.count });
+      emit('hit', { offset: offset, lostCombo: lostCombo, index: a.count });
       if (s.health <= 0) {
         s.mode = 'lost';
         emit('lost', {});
@@ -325,8 +360,17 @@
           a.phase = 'windup';
           a.phaseStart = next;
           a.windupStart = next;
+          // Speed-up: shrink the windup by speedUpPct for every reflect in
+          // the current combo, compounding, but never below minWindupMs
+          // (or below windupMs itself if that is already shorter). The
+          // jitter shrinks by the same factor so fast attacks are not
+          // proportionally more random than slow ones.
+          var pct = Math.min(90, Math.max(0, cfg.speedUpPct || 0));
+          var windup = Math.max(Math.min(cfg.minWindupMs || 0, cfg.windupMs),
+                                cfg.windupMs * Math.pow(1 - pct / 100, s.combo));
+          a.speed = windup / cfg.windupMs;
           // The 200 ms floor keeps extreme slider combinations playable.
-          a.impactAt = next + jitter(cfg.windupMs, cfg.windupJitterMs, 200);
+          a.impactAt = next + jitter(windup, cfg.windupJitterMs * a.speed, 200);
           a.outcome = null;
           a.count += 1;
           emit('windup', { index: a.count });
@@ -374,8 +418,9 @@
      */
     function press(offsetMs) {
       if (s.mode !== 'playing') return false;
-      // During hit-stop the clock is frozen, so there is nothing to add.
-      var when = s.t + (s.hitStopLeft > 0 ? 0 : Math.max(0, offsetMs || 0));
+      // During hit-stop the clock is frozen, so only the part of the offset
+      // that falls after the freeze ends moves the press forward in time.
+      var when = s.t + Math.max(0, (offsetMs || 0) - s.hitStopLeft);
 
       if (when < s.parry.lockedUntil) {
         // Still inside the previous parry or its cooldown. Ignoring the
@@ -432,7 +477,9 @@
   // try/catch because storage is unavailable in some embedded or private
   // contexts, and the prototype should still run there.
   // Separate key from the sword version so each keeps its own tuning.
-  var STORE_KEY = 'parry-everything-frog-proto-v1';
+  // v2: the feel pass changed what the defaults mean (enemy health), so
+  // settings saved by the first frog build are not carried over.
+  var STORE_KEY = 'parry-everything-frog-proto-v2';
   var cfg = Object.assign({}, DEFAULTS);
   try {
     var saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
@@ -456,11 +503,15 @@
     ['Parry', 'parryActiveMs', 'Parry window', 30, 500, 10, 'How early a press can be and still count. The main difficulty dial.'],
     ['Parry', 'lateGraceMs', 'Late grace', 0, 150, 5, 'How long after impact a press still counts.'],
     ['Parry', 'parryCooldownMs', 'Cooldown after a press', 0, 1000, 10, 'Presses are ignored for this long. Stops mashing; punishes pressing early.'],
-    ['Parry', 'perfectMs', 'Perfect window', 0, 150, 5, 'Label only for now.'],
+    ['Parry', 'perfectMs', 'Perfect window', 0, 150, 5, 'How close to impact counts as a perfect.'],
     ['Miss cost and ending', 'playerHealth', 'Player health', 1, 5, 1, '1 means any miss ends the run.'],
-    ['Miss cost and ending', 'parriesToWin', 'Parries to win', 1, 15, 1, ''],
+    ['Miss cost and ending', 'parriesToWin', 'Enemy health', 1, 40, 1, 'A reflect does 1 damage.'],
     ['Miss cost and ending', 'recoveryMs', 'Enemy reset after a hit', 200, 1500, 50, ''],
     ['Miss cost and ending', 'staggerMs', 'Enemy stagger when parried', 200, 2000, 50, ''],
+    ['Perfects, combo and speed', 'perfectDamage', 'Perfect damage', 1, 5, 1, 'Damage from a perfect reflect. 1 means no bonus.'],
+    ['Perfects, combo and speed', 'perfectHitStopMs', 'Freeze on perfect', 0, 400, 10, 'Longer than a normal reflect so a perfect is felt.'],
+    ['Perfects, combo and speed', 'speedUpPct', 'Speed-up per combo', 0, 25, 1, 'Each reflect in a row makes the next attack this much faster. A hit resets it. 0 is off.'],
+    ['Perfects, combo and speed', 'minWindupMs', 'Fastest attack', 250, 1500, 10, 'Attacks never get quicker than this.'],
     ['Feel and accessibility', 'hitStopMs', 'Freeze on parry', 0, 250, 5, 'The brief pause that makes a parry feel heavy.'],
     ['Feel and accessibility', 'hitStopOnHitMs', 'Freeze on being hit', 0, 250, 5, ''],
     ['Feel and accessibility', 'screenShake', 'Screen shake', 0, 1, 0.05, '0 turns it off.'],
@@ -493,7 +544,7 @@
         row.appendChild(input);
       } else {
         var out = document.createElement('output');
-        var unit = /Ms$/.test(key) ? ' ms' : '';
+        var unit = /Ms$/.test(key) ? ' ms' : /Pct$/.test(key) ? ' %' : '';
         var show = function () { out.textContent = cfg[key] + unit; };
         input.type = 'range'; input.min = c[3]; input.max = c[4]; input.step = c[5]; input.value = cfg[key];
         input.addEventListener('input', function () { cfg[key] = Number(input.value); show(); saveCfg(); });
@@ -560,9 +611,10 @@
     endedAt: 0,                    // real time the run ended (restart guard)
     // Attack numbers whose launch sound / enemy burst have already played,
     // so each happens once even though drawing runs every frame.
-    launchFor: 0, burstFor: 0
+    launchFor: 0, burstFor: 0,
+    comboPulse: 0                  // 1 when the combo just went up; decays to 0
   };
-  var tally = { attacks: 0, parried: 0, perfect: 0, hit: 0 };
+  var tally = { attacks: 0, parried: 0, perfect: 0, hit: 0, bestCombo: 0 };
   var logEl = document.getElementById('log');
 
   function ms(n) { return Math.round(Math.abs(n)) + ' ms'; }
@@ -574,7 +626,7 @@
   }
   function showTally() {
     document.getElementById('tally').textContent = tally.attacks
-      ? 'This session: ' + tally.parried + ' of ' + tally.attacks + ' attacks parried (' + tally.perfect + ' perfect), ' + tally.hit + (tally.hit === 1 ? ' hit taken.' : ' hits taken.')
+      ? 'This session: ' + tally.parried + ' of ' + tally.attacks + ' attacks reflected (' + tally.perfect + ' perfect), ' + tally.hit + (tally.hit === 1 ? ' hit taken' : ' hits taken') + ', best combo ' + tally.bestCombo + '.'
       : '';
   }
   /** Throws `n` sparks outward from a point. */
@@ -593,12 +645,16 @@
     else if (name === 'parried') {
       tally.attacks++; tally.parried++; if (d.perfect) tally.perfect++;
       (d.perfect ? sfx.perfect : sfx.parry)();
-      fx.flash = 0.55; fx.flashColor = '#ffffff';
-      fx.shake = 9 * cfg.screenShake;
-      burst(GUARD.x, GUARD.y, 22);
+      // A perfect gets roughly double of everything so the difference is
+      // obvious at a glance: brighter flash, harder shake, more sparks.
+      fx.flash = d.perfect ? 0.85 : 0.5; fx.flashColor = '#ffffff';
+      fx.shake = (d.perfect ? 16 : 8) * cfg.screenShake;
+      burst(GUARD.x, GUARD.y, d.perfect ? 44 : 20);
+      fx.comboPulse = 1;
+      if (d.combo > tally.bestCombo) tally.bestCombo = d.combo;
       var when = d.offset <= 0 ? ms(d.offset) + ' before impact' : ms(d.offset) + ' after impact';
-      popup(d.perfect ? 'PERFECT!' : 'REFLECT!', when, '#ffd84d');
-      addLog(d.index, (d.perfect ? 'Perfect reflect' : 'Reflected') + ': pressed ' + when + '.');
+      popup(d.perfect ? 'PERFECT!' : 'REFLECT!', when + (d.damage > 1 ? ', ' + d.damage + 'x damage' : ''), d.perfect ? '#ffffff' : '#ffd84d');
+      addLog(d.index, (d.perfect ? 'Perfect reflect' : 'Reflected') + ': pressed ' + when + ', ' + d.damage + ' damage, combo ' + d.combo + '.');
     }
     else if (name === 'hit') {
       tally.attacks++; tally.hit++;
@@ -612,6 +668,7 @@
         text = 'Hit: pressed ' + ms(d.offset) + ' before impact, ' + sub + ' for a ' + cfg.parryActiveMs + ' ms window.';
       } else { sub = ms(d.offset) + ' too late'; text = 'Hit: pressed ' + sub + '.'; }
       burst(GUARD.x - 20, GUARD.y, 14);
+      if (d.lostCombo >= 2) { sub += ', combo of ' + d.lostCombo + ' lost'; text = text.replace(/\.$/, ', combo of ' + d.lostCombo + ' lost.'); }
       popup('HIT', sub, '#ff8a8a');
       addLog(d.index, text);
     }
@@ -728,7 +785,9 @@
    */
   function launchTime() {
     var a = S.attack;
-    var flight = Math.min(cfg.flightMs, (a.impactAt - a.windupStart) * 0.8);
+    // Flight shrinks with the attack's speed-up so a faster attack is a
+    // faster ball, not just a shorter charge.
+    var flight = Math.min(cfg.flightMs * a.speed, (a.impactAt - a.windupStart) * 0.8);
     return a.impactAt - flight;
   }
 
@@ -758,7 +817,7 @@
     if (a.phase === 'recovery' && a.outcome === 'parried') {
       var back = (t - a.phaseStart) / RETURN_MS;
       if (back >= 1) return null; // it has landed on the enemy
-      return { x: lerp(GUARD.x, ENEMY_CHEST.x, back), y: lerp(GUARD.y, ENEMY_CHEST.y, back), r: 18, dir: 1, reflected: true };
+      return { x: lerp(GUARD.x, ENEMY_CHEST.x, back), y: lerp(GUARD.y, ENEMY_CHEST.y, back), r: a.perfect ? 27 : 18, dir: 1, reflected: true };
     }
     return null; // idle, or it burst on the frog
   }
@@ -772,8 +831,8 @@
     }
     if (a.phase === 'recovery' && a.outcome === 'parried' && S.t - a.phaseStart >= RETURN_MS && fx.burstFor !== a.count) {
       fx.burstFor = a.count; sfx.burn();
-      burst(ENEMY_CHEST.x, ENEMY_CHEST.y, 18);
-      fx.shake = Math.max(fx.shake, 7 * cfg.screenShake);
+      burst(ENEMY_CHEST.x, ENEMY_CHEST.y, a.perfect ? 40 : 18);
+      fx.shake = Math.max(fx.shake, (a.perfect ? 13 : 7) * cfg.screenShake);
     }
 
     var f = fireball();
@@ -817,7 +876,7 @@
     var a = S.attack, t = S.t, knock = 0, struck = false;
     if (S.mode !== 'ready' && a.phase === 'recovery' && a.outcome === 'parried') {
       var since = t - a.phaseStart - RETURN_MS;
-      if (since >= 0) { knock = 34 * (1 - clamp01(since / 320)); struck = since < 110; }
+      if (since >= 0) { knock = (a.perfect ? 64 : 34) * (1 - clamp01(since / 320)); struck = since < (a.perfect ? 180 : 110); }
     }
     var x = ENEMY_X + knock;
     ctx.fillStyle = struck ? '#ffffff' : '#b59cff';
@@ -840,16 +899,42 @@
       ctx.fillText('!', x, GROUND - 190);
     }
 
-    // Progress pips: one per reflect needed.
+    // Enemy health as a draining bar with a number. A bar rather than one
+    // pip per point because perfects remove more than one point at a time
+    // and the slider allows up to 40.
     var need = Math.max(1, Math.round(cfg.parriesToWin));
-    var startX = ENEMY_X - (need - 1) * 9;
-    for (var i = 0; i < need; i++) {
-      ctx.beginPath(); ctx.arc(startX + i * 18, 70, 6, 0, Math.PI * 2);
-      ctx.lineWidth = 2; ctx.strokeStyle = '#ffd84d'; ctx.stroke();
-      if (i < S.parries) { ctx.fillStyle = '#ffd84d'; ctx.fill(); }
-    }
+    var left = Math.max(0, need - S.parries);
+    var bw = 170, bx = ENEMY_X - bw / 2;
+    roundRect(bx, 62, bw, 14, 4); ctx.fillStyle = '#262b3b'; ctx.fill();
+    if (left > 0) { roundRect(bx, 62, bw * left / need, 14, 4); ctx.fillStyle = '#ffd84d'; ctx.fill(); }
+    roundRect(bx, 62, bw, 14, 4); ctx.lineWidth = 2; ctx.strokeStyle = '#ffd84d'; ctx.stroke();
     ctx.fillStyle = '#aab1c4'; ctx.font = '14px system-ui, sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('Reflects ' + S.parries + ' / ' + need, ENEMY_X, 48);
+    ctx.fillText('Enemy health ' + left + ' / ' + need, ENEMY_X, 48);
+  }
+
+  /**
+   * Combo counter, top centre. It pops larger for a moment each time it
+   * goes up (comboPulse) so a streak is felt in peripheral vision while the
+   * eyes stay on the fireball. The speed line explains why attacks are
+   * getting faster, which would otherwise feel random.
+   */
+  function drawCombo(ds) {
+    fx.comboPulse = Math.max(0, fx.comboPulse - ds * 4);
+    if (S.mode === 'ready') return;
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#aab1c4'; ctx.font = '14px system-ui, sans-serif';
+    ctx.fillText('Combo', W / 2, 48);
+    ctx.fillStyle = S.combo > 0 ? '#ffffff' : '#6b7388';
+    ctx.font = 'bold ' + Math.round(30 + 16 * fx.comboPulse) + 'px system-ui, sans-serif';
+    ctx.fillText('x' + S.combo, W / 2, 82 + 5 * fx.comboPulse);
+    // Speed of the NEXT attack, which is what the current combo has earned.
+    var pct = Math.min(90, Math.max(0, cfg.speedUpPct));
+    var next = Math.max(Math.min(cfg.minWindupMs, cfg.windupMs), cfg.windupMs * Math.pow(1 - pct / 100, S.combo));
+    var faster = cfg.windupMs / next;
+    if (faster > 1.005) {
+      ctx.fillStyle = '#ff8a2a'; ctx.font = '13px system-ui, sans-serif';
+      ctx.fillText('attacks ' + faster.toFixed(2) + 'x faster' + (next <= cfg.minWindupMs + 0.5 ? ' (max)' : ''), W / 2, 104);
+    }
   }
 
   function ellipse(cx, cy, rx, ry) { ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); }
@@ -968,10 +1053,10 @@
       ctx.fillStyle = '#c9d0e2'; ctx.font = '18px system-ui, sans-serif';
       ctx.fillText(S.mode === 'ready'
         ? 'Press Space, click or tap to start. Same button parries.'
-        : 'Press Space, click or tap to play again.', W / 2, 198);
+        : 'Best combo ' + S.bestCombo + '.  Press Space, click or tap to play again.', W / 2, 198);
       if (S.mode === 'ready') {
         ctx.font = '15px system-ui, sans-serif'; ctx.fillStyle = '#aab1c4';
-        ctx.fillText('Press just as the fireball reaches the frog. Too early and you are stuck in cooldown.', W / 2, 226);
+        ctx.fillText('Perfect timing hits twice as hard. Each reflect in a row speeds the next fireball up.', W / 2, 226);
       }
     } else {
       ctx.fillStyle = '#6b7388'; ctx.font = '14px system-ui, sans-serif';
@@ -1000,6 +1085,7 @@
     drawPlayer();
     drawEnemy();
     drawFireball();
+    drawCombo(ds);
 
     // Sparks.
     ctx.fillStyle = '#ffe9a3';
