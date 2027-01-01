@@ -6,7 +6,9 @@ A one-file browser toy for feeling out the core of Parry Everything: one arena, 
 
 ## Play
 
-Open `index.html` in any modern browser. There is nothing to install or build.
+Play it in the browser at <https://manlyredfish.github.io/parry-everything/prototype/sword-parry/> (served by GitHub Pages from this branch while the prototype is under discussion).
+
+Or download `index.html` and open it in any modern browser. There is nothing to install or build.
 
 | Input | Action |
 | --- | --- |
