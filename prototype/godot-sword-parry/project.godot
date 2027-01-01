@@ -1,0 +1,33 @@
+; Throwaway Godot 4.8 project: one sword attack, one parry button.
+; It exists to measure how a Godot browser export behaves (input timing,
+; sound delay, load time, size) before the team votes on an engine.
+; It is NOT the start of the real game.
+
+config_version=5
+
+[application]
+
+config/name="Godot sword parry test"
+run/main_scene="res://main.tscn"
+config/features=PackedStringArray("4.8", "GL Compatibility")
+; The default boot splash shows a logo for a moment after the engine is
+; ready. Turning the image off keeps the measured load time honest.
+boot_splash/show_image=false
+boot_splash/bg_color=Color(0.07, 0.08, 0.11, 1)
+
+[display]
+
+; Same 16:9 arena as the HTML5 prototype so the two look comparable.
+window/size/viewport_width=960
+window/size/viewport_height=540
+; Scale the 960x540 drawing to whatever size the browser tab is.
+window/stretch/mode="canvas_items"
+window/stretch/aspect="keep"
+
+[rendering]
+
+; The Compatibility renderer (WebGL 2) is the only one that runs in
+; browsers, so it is set for every platform to keep desktop and web alike.
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.07, 0.08, 0.11, 1)
