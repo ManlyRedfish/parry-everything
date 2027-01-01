@@ -61,7 +61,7 @@
   <h1>Rhythm parry prototype</h1>
   <p class="sub">Throwaway test. Does landing attacks on a musical beat feel better than visual timing alone? Nothing here is a team decision.</p>
 
-  <p>This prototype records anonymous gameplay stats</p>
+  <p>This prototype records anonymous gameplay stats, and a comment only if you send one</p>
   <canvas id="arena" width="960" height="480" aria-label="Game arena. Press Space or tap to parry."></canvas>
 
   <div class="row">
@@ -89,6 +89,7 @@
   </fieldset>
 </main>
 
+<script src="../telemetry/feedback.js"></script>
 <script src="../telemetry/session.js"></script>
 <script id="core">
 /* ==========================================================================

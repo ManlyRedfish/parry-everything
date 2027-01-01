@@ -112,6 +112,9 @@
         upload();
       }
       run = undefined;
+      // Offer the comment box (feedback.js). It waits a moment, so a restart,
+      // which lands here and then opens a new run, never shows it.
+      window.parryFeedback?.runEnded(prototype);
     }
 
     function discard() {
@@ -130,6 +133,7 @@
     function event(name, data) {
       if (!run) return;
       if (name === 'parryStart') {
+        window.parryFeedback?.playing(prototype);
         readSettings();
         record(['press', ++run.attempt, data.offset === null ? null : Math.round(data.offset)]);
       } else if (name === 'parried') {
@@ -169,6 +173,9 @@
       } else if (name === 'won' || name === 'lost') {
         finish();
       }
+      // A failed phase in Boss or Pond doesn't close the run, because the player
+      // can retry it. It is still a natural pause to ask what they think.
+      if ((name === 'boss' || name === 'pond') && data.name === 'failed') window.parryFeedback?.runEnded(prototype);
     }
 
     document.addEventListener('visibilitychange', () => {

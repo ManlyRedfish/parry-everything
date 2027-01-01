@@ -65,7 +65,7 @@
   <header>
     <h1>Surrounded</h1>
     <p>A throwaway Parry Everything prototype. <b>Tap</b> to parry, <b>hold</b> to strike.</p>
-    <p id="stats-notice" hidden>This prototype records anonymous gameplay stats</p>
+    <p id="stats-notice" hidden>This prototype records anonymous gameplay stats, and a comment only if you send one</p>
   </header>
   <canvas id="game" class="wide" role="img" aria-label="Game arena. Press Space, click or tap to parry each attacker as the blow lands. Hold to strike."></canvas>
 
@@ -562,6 +562,7 @@
 })();
 </script>
 
+<script src="../telemetry/feedback.js"></script>
 <script src="../telemetry/session.js"></script>
 <script>
 /*

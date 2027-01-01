@@ -85,7 +85,7 @@
   <h1>Parry Everything: swarm parry prototype</h1>
   <p class="lead">Throwaway build for comparing swarms with rhythm. Flies close in on the frog from all sides. Press <b>Space</b>, <b>left click</b> or <b>tap</b> the arena as a group reaches the ring: one press parries <b>everything</b> that lands inside its short window. A press that catches nothing leaves you open. <b>R</b> restarts, <b>M</b> mutes.</p>
 
-  <p class="hint" id="stats-notice" hidden>This prototype records anonymous gameplay stats</p>
+  <p class="hint" id="stats-notice" hidden>This prototype records anonymous gameplay stats, and a comment only if you send one</p>
 
   <canvas id="game" width="960" height="540" aria-label="Game arena. Press Space or click to parry the flies as they reach the ring."></canvas>
 
@@ -114,6 +114,7 @@
   <textarea id="settings" readonly aria-label="Last result and current settings as JSON"></textarea>
 </main>
 
+<script src="../telemetry/feedback.js"></script>
 <script src="../telemetry/session.js"></script>
 <script id="core">
 /*
