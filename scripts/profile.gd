@@ -1,6 +1,7 @@
 extends RefCounted
 
-const PATH = "user://frog_v01_save.json"
+# Own save file, so trying this test never changes progress in the real 0.1 build.
+const PATH = "user://frog_goblin_training_save.json"
 var coins: int = 0
 var unlocked: int = 0
 var shield: int = 0

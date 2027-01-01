@@ -28,6 +28,35 @@ const PERFECT_WINDOW = 0.075
 const WHIFF_RECOVERY = 0.34
 const NORMAL_RECOVERY = 0.10
 
+# --- Goblin training test -------------------------------------------------
+# Seconds the club takes to come down. Constant for every swing so the player can
+# learn one cue ("it drops, I press"). Slower feels floaty, faster than about 0.3
+# is below comfortable reaction time for a first lesson.
+const CLUB_SWING = 0.42
+# The first real parry. Time slows when the big swing is this close to landing
+# (game seconds), holds completely still while the words appear (real seconds), then
+# creeps at SLOW_RATE. 0.30 / 0.07 gives about 4 real seconds to press.
+const SLOW_LEAD = 0.30
+const SLOW_HOLD = 1.5
+const SLOW_RATE = 0.07
+# Stages of that scene, kept in `awaken`.
+const AWAKEN_NONE = 0
+const AWAKEN_TEACHER = 1 # the club goblin has stepped in and is winding up
+const AWAKEN_SLOW = 2    # time is slowed, waiting for the press
+const AWAKEN_DONE = 3    # pressed; the parry lands and the lesson ends
+# The club goblin is one picture. To swing the club without new art, it is cut into
+# two shapes (sheet pixels) and the arm is rotated around the wrist. The shapes
+# share an edge, so at rest they look exactly like the original picture.
+const CLUB_SPRITE = 5
+const CLUB_WRIST = Vector2(735,722)
+const CLUB_ARM = [Vector2(718,692),Vector2(733,687),Vector2(742,687),Vector2(744,665),Vector2(750,638),Vector2(764,611),Vector2(781,582),Vector2(797,582),Vector2(820,574),Vector2(855,588),Vector2(870,620),Vector2(855,668),Vector2(831,690),Vector2(797,708),Vector2(778,717),Vector2(777,736),Vector2(757,760),Vector2(742,764),Vector2(727,761),Vector2(721,748),Vector2(714,738),Vector2(712,712)]
+const CLUB_BODY_EDGE = [Vector2(762,540),Vector2(762,565),Vector2(753,600),Vector2(749,622),Vector2(737,652),Vector2(720,664),Vector2(718,692),Vector2(712,712),Vector2(714,738),Vector2(721,748),Vector2(727,761),Vector2(740,790)]
+# Raised pose. The fist goes up beside the head because turning the club alone put it
+# across his face, which hid both the goblin and the warning.
+const CLUB_UP = -0.55 # radians
+const CLUB_LIFT = 105.0 # sheet pixels
+const MISS_LINES = ["Again!","Bonk! Again.","Watch first. Then block."]
+
 var profile = Profile.new()
 var screen: String = "title"
 var current_level: int = 0
@@ -79,6 +108,14 @@ var ui: Control
 var audio_players: Array[AudioStreamPlayer] = []
 var test_mode: bool = false
 var tab_return: String = "map"
+var awaken: int = AWAKEN_NONE
+var slow_real: float = 0.0 # real seconds since time slowed; `clock` itself barely moves
+var intro: bool = false # story card on level 1, closed by a press or after a few seconds
+var club_lift: float = 0.0 # sheet pixels the fist is raised above its pose in the picture
+var club_rot: float = 0.0 # radians; 0 is the pose in the picture, positive swings down
+var lean: float = 0.0 # radians the club goblin's whole body tilts toward Frog
+var bubble: String = ""
+var bubble_time: float = 0.0
 
 func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
@@ -230,13 +267,44 @@ func buy(which: String) -> void:
 	sound("coin")
 	set_screen("shop")
 
+# True while the goblins are teaching: nobody loses health and the bar counts blocks.
+func training() -> bool:
+	return Data.LEVELS[current_level].has("blocks")
+
+func early_window() -> float:
+	return float(Data.LEVELS[current_level].get("early",PARRY_WINDOW))
+
+func late_window() -> float:
+	return float(Data.LEVELS[current_level].get("late",0.0))
+
+# True when the enemy on screen is the club goblin: level 2, or the last part of level 3.
+func club_goblin() -> bool:
+	return awaken != AWAKEN_NONE or int(Data.LEVELS[current_level]["sprite"]) == CLUB_SPRITE
+
+# The big swing is from a bigger goblin: it is meant to look like too much for Frog.
+func club_size() -> float:
+	return 180.0 if awaken != AWAKEN_NONE else 132.0
+
+func say(line: String, seconds: float = 2.4) -> void:
+	bubble = line
+	bubble_time = seconds
+
 func start_level(idx: int) -> void:
 	if idx < 0 or idx > profile.unlocked or idx >= Data.LEVELS.size(): return
 	current_level = idx
 	selected = idx
 	clock = 0.0
 	hp = profile.hearts()
-	enemy_max = int(Data.LEVELS[idx]["hp"])
+	# In training the enemy bar is reused to count the blocks still to do.
+	enemy_max = int(Data.LEVELS[idx].get("blocks",Data.LEVELS[idx]["hp"]))
+	awaken = AWAKEN_NONE
+	slow_real = 0.0
+	club_rot = 0.0
+	club_lift = 0.0
+	lean = 0.0
+	bubble = ""
+	bubble_time = 0.0
+	intro = idx == 0
 	enemy_hp = enemy_max
 	combo = 0
 	best_combo = 0
@@ -250,7 +318,7 @@ func start_level(idx: int) -> void:
 	attack_queue.clear()
 	particles.clear()
 	reflected.clear()
-	cycle_next = 0.85
+	cycle_next = 9.0 if intro else (1.6 if training() else 0.85)
 	pattern_index = 0
 	phase = 1
 	finale = false
@@ -272,7 +340,15 @@ func start_level(idx: int) -> void:
 	bonus = 0
 	base_gain = 0
 	was_replay = bool(profile.cleared[idx])
+	if training() and not intro: say(Data.LEVELS[idx]["lines"][0],3.0)
 	set_screen("combat")
+
+# Closes the story card and gives the player a moment before the first stone.
+func end_intro() -> void:
+	intro = false
+	clock = 0.0
+	cycle_next = 1.6
+	say(Data.LEVELS[current_level]["lines"][0],3.0)
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -296,7 +372,27 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func attempt_parry() -> void:
-	if screen != "combat" or result_timer > 0 or clock < ready_at: return
+	if screen != "combat" or result_timer > 0: return
+	if intro:
+		end_intro()
+		return
+	if awaken == AWAKEN_SLOW:
+		# Ignore presses while the words are still appearing, without any penalty.
+		if slow_real < SLOW_HOLD or attack_queue.is_empty(): return
+		# Waiting out the rest of the slow motion after the press would feel dead, so
+		# jump to just before impact. 0.05 s is inside the perfect window on purpose:
+		# this moment is a story beat and should always land as a perfect parry.
+		awaken = AWAKEN_DONE
+		clock = float(attack_queue[0]["hit"]) - 0.05
+		ready_at = clock
+	if clock < ready_at: return
+	# Slightly late press: the attack has arrived but is still being held open by
+	# step_combat. Count it as a normal parry, never a perfect one.
+	if not attack_queue.is_empty() and clock >= float(attack_queue[0]["hit"]):
+		var late_attack: Dictionary = attack_queue.pop_front()
+		sound("swing",1.15)
+		resolve_attack(late_attack,true)
+		return
 	parry_time = clock
 	ready_at = clock + WHIFF_RECOVERY
 	active_parry = true
@@ -309,6 +405,9 @@ func schedule_pattern() -> void:
 	pattern_index += 1
 	if finale:
 		pattern = {"name":"THE FINAL CROWN SMASH","offsets":[0.0],"kinds":["crown"],"lead":1.10,"windup":1.5}
+	if awaken == AWAKEN_TEACHER:
+		# Long wind-up: he has to walk in, and the player should have time to worry.
+		pattern = {"name":"THE BIG SWING","offsets":[0.0],"kinds":["club"],"lead":CLUB_SWING,"windup":2.6}
 	var lead: float = float(pattern.get("lead",lev["lead"]))
 	var windup: float = float(pattern.get("windup",0.48))
 	var offsets: Array = pattern["offsets"]
@@ -319,7 +418,8 @@ func schedule_pattern() -> void:
 		var kind: String = str(types[i])
 		var travel: float = lead
 		if kind == "crown": travel = maxf(lead,0.72)
-		if kind == "arrow": travel = minf(lead,0.69)
+		if kind == "arrow" and not training(): travel = minf(lead,0.69)
+		if kind == "club": travel = CLUB_SWING
 		var hit_time: float = first_hit + float(offsets[i])
 		attack_queue.append({"hit":hit_time,"launch":hit_time-travel,"kind":kind,"played":false,"done":false,"n":i})
 	cycle_next = first_hit + float(offsets[-1]) + (0.72 if phase == 2 else 1.03)
@@ -359,12 +459,74 @@ func burst(pos: Vector2, color: Color, count: int, force: float = 1.0) -> void:
 		var vel: Vector2 = Vector2.from_angle(angle)*randf_range(50.0,240.0)*force
 		particles.append({"p":pos,"v":vel,"t":randf_range(0.18,0.48),"c":color,"s":randf_range(2,5)})
 
-func resolve_attack(a: Dictionary) -> void:
+# One training block. Returns nothing; finishes the lesson or starts the first parry.
+func training_block() -> void:
+	enemy_hp = maxi(0,enemy_hp-1)
+	var landed: int = enemy_max-enemy_hp
+	if enemy_hp > 0:
+		if Data.LEVELS[current_level]["lines"].has(landed): say(Data.LEVELS[current_level]["lines"][landed])
+	elif not Data.LEVELS[current_level].get("awaken",false):
+		say("Good! Lesson done.")
+		win()
+
+# Frog's first real parry: the first time in the game that a blow goes back.
+func first_parry() -> void:
+	combo += 1
+	perfect_count += 1
+	best_combo = maxi(best_combo,combo)
+	feedback_set("FIRST PARRY!",GOLD)
+	sound("perfect")
+	flash = 0.28
+	impact_fx = 0.55
+	burst(frog_target(),GOLD,65,1.7)
+	reflected.append({"from":frog_target(),"to":Vector2(enemy_visual_x+40,ground_y()-85),"age":0.0,"kind":"slash","color":GOLD,"damage":profile.damage()*2})
+	win()
+	# Longer than a normal win so the player sees the goblin fly and hears the reply.
+	result_timer = 3.0
+	say("HA! The frog hits BACK!",3.0)
+
+# Settles one attack. `late` marks a press just after impact (see attempt_parry).
+func resolve_attack(a: Dictionary, late: bool = false) -> void:
 	if result_timer > 0: return
 	var delta: float = float(a["hit"]) - parry_time
-	var safe: bool = active_parry and delta >= -0.0001 and delta <= PARRY_WINDOW
-	if safe:
-		var perfect: bool = delta <= PERFECT_WINDOW
+	var safe: bool = active_parry and delta >= -0.0001 and delta <= early_window()
+	if training() and (safe or late):
+		# Practice: no damage either way. Every block keeps the streak, because 0.1's
+		# "only perfect parries count" rule made new players think they were failing.
+		active_parry = false
+		ready_at = clock
+		if awaken == AWAKEN_DONE:
+			first_parry()
+			return
+		combo += 1
+		best_combo = maxi(best_combo,combo)
+		normal_count += 1
+		feedback_set("BLOCKED!",GREEN)
+		sound("parry")
+		impact_fx = 0.36
+		freeze = 0.028
+		shake = 3.0
+		burst(frog_target(),GREEN,11)
+		training_block()
+	elif training():
+		active_parry = false
+		combo = 0
+		miss_count += 1
+		ready_at = clock
+		shake = 3.0
+		sound("hit",0.8)
+		burst(frog_target(),CREAM,8)
+		if awaken == AWAKEN_SLOW:
+			# Missed the big one: encourage and try again.
+			awaken = AWAKEN_TEACHER
+			cycle_next = clock+1.6
+			feedback_set("Once more.",GOLD)
+			feedback_time = 1.6
+		else:
+			feedback_set("TOO EARLY" if delta > early_window() and delta < 0.65 else "MISSED",CREAM)
+			if awaken == AWAKEN_NONE: say(MISS_LINES[miss_count%MISS_LINES.size()],1.5)
+	elif safe or late:
+		var perfect: bool = not late and delta <= PERFECT_WINDOW
 		active_parry = false
 		ready_at = clock if perfect else clock+NORMAL_RECOVERY
 		var dmg: int = profile.damage() * (2 if perfect else 1)
@@ -447,7 +609,7 @@ func win() -> void:
 	selected = mini(4,current_level+1)
 	profile.save_profile()
 	sound("coin")
-	burst(Vector2(enemy_x,ground_y()-65),GOLD,40,1.45)
+	burst(Vector2(enemy_visual_x if club_goblin() else enemy_x,ground_y()-65),GOLD,40,1.45)
 
 func _process(dt: float) -> void:
 	real_clock += dt
@@ -466,8 +628,29 @@ func step_combat(dt: float) -> void:
 		freeze = maxf(0,freeze-dt)
 		update_fx(dt)
 		return
+	if awaken == AWAKEN_SLOW:
+		# Scale dt itself, so movement, particles and the club all slow together.
+		slow_real += dt
+		dt = 0.0 if slow_real < SLOW_HOLD else dt*SLOW_RATE
 	clock += dt
-	if active_parry and clock - parry_time > PARRY_WINDOW + 0.045:
+	if intro and clock > 8.0: end_intro()
+	if training() and awaken == AWAKEN_NONE and enemy_hp <= 0 and attack_queue.is_empty():
+		# All arrows blocked: the club goblin walks in from off screen for the last lesson.
+		awaken = AWAKEN_TEACHER
+		enemy_visual_x = W+90
+		cycle_next = clock+1.5
+		pattern_name = "ONE MORE LESSON"
+		say("One more lesson. MY lesson.",3.2)
+	if awaken == AWAKEN_TEACHER and not attack_queue.is_empty() and clock >= float(attack_queue[0]["hit"])-SLOW_LEAD:
+		awaken = AWAKEN_SLOW
+		slow_real = 0.0
+		bubble_time = 0.0
+		feedback_time = 0.0
+		# Forget any nervous early press, or the shield could still be recovering
+		# through several real seconds of slow motion and the scene would be unfair.
+		active_parry = false
+		ready_at = clock
+	if active_parry and clock - parry_time > early_window() + 0.045:
 		active_parry = false
 		combo = 0
 		if feedback_time <= 0.12: feedback_set("WHIFF",MUTED)
@@ -488,7 +671,10 @@ func step_combat(dt: float) -> void:
 		if not bool(a["played"]) and clock >= float(a["launch"]):
 			a["played"] = true
 			sound("swing",0.8 if a["kind"]=="crown" else 1.05)
-		if clock >= float(a["hit"]): due.append(a)
+		# With a late allowance, an unblocked attack waits that long for a press before
+		# it counts as a miss. Levels without one (the King) settle at once, as in 0.1.
+		var covered: bool = active_parry and float(a["hit"])-parry_time <= early_window()
+		if clock >= float(a["hit"]) + (0.0 if covered else late_window()): due.append(a)
 	for a in due:
 		if not attack_queue.has(a): continue
 		attack_queue.erase(a)
@@ -496,16 +682,52 @@ func step_combat(dt: float) -> void:
 		if result_timer > 0: break
 	update_fx(dt)
 
+# Walks the club goblin up to Frog and poses the club from the attack's exact times,
+# so what the player sees is what the timing check uses. Runs every frame.
+func animate_club(dt: float) -> void:
+	if result_timer > 0 and awaken == AWAKEN_DONE:
+		# Knocked back by the first parry, slowing down as he lands.
+		enemy_visual_x += 420*dt*clampf(result_timer-1.8,0,1)
+		lean = move_toward(lean,-0.42 if result_timer>1.9 else 0.0,dt*3.0)
+		club_rot = move_toward(club_rot,-0.9 if result_timer>1.9 else 0.0,dt*5.0)
+		club_lift = move_toward(club_lift,0.0,300*dt)
+		return
+	# 0.70 of his height is how far the lowered club reaches, so the club's end meets
+	# the shield (frog_x+53) exactly at impact. Change it if the picture changes.
+	var reach: float = frog_x+53+club_size()*0.70
+	var home: float = reach+95
+	if attack_queue.is_empty() or str(attack_queue[0]["kind"])!="club":
+		enemy_visual_x = move_toward(enemy_visual_x,home,420*dt)
+		club_rot = move_toward(club_rot,0.0,4.0*dt)
+		club_lift = move_toward(club_lift,0.0,300*dt)
+		lean = move_toward(lean,0.0,dt)
+		return
+	enemy_visual_x = move_toward(enemy_visual_x,reach,420*dt)
+	var a: Dictionary = attack_queue[0]
+	if clock < float(a["launch"]):
+		# Raised and held. The small tremble shows he is straining, not frozen.
+		club_rot = move_toward(club_rot,CLUB_UP+sin(clock*22)*0.03,4.0*dt)
+		club_lift = move_toward(club_lift,CLUB_LIFT,320*dt)
+		lean = move_toward(lean,-0.12,0.8*dt)
+	else:
+		var p: float = clampf((clock-float(a["launch"]))/CLUB_SWING,0,1)
+		# Squared: starts slowly enough to see, lands fast enough to feel heavy.
+		club_rot = lerpf(CLUB_UP,0.80,p*p)
+		club_lift = lerpf(CLUB_LIFT,0.0,p*p)
+		lean = lerpf(-0.12,0.10,p*p)
+
 func update_fx(dt: float) -> void:
 	# The impact clock is independent of animation. Melee attackers rush forward
 	# on a slash and recoil to their original position after the counter.
 	var target_x: float = enemy_x
-	if not attack_queue.is_empty() and current_level in [1,4]:
+	if not attack_queue.is_empty() and current_level == 4:
 		var a: Dictionary = attack_queue[0]
 		if str(a["kind"])=="slash" and clock >= float(a["launch"]):
 			var p: float = clampf((clock-float(a["launch"]))/(float(a["hit"])-float(a["launch"])),0,1)
-			target_x = lerpf(enemy_x,frog_x+(185 if current_level==4 else 125),p*p)
-	enemy_visual_x = move_toward(enemy_visual_x,target_x,2200*dt)
+			target_x = lerpf(enemy_x,frog_x+185,p*p)
+	if club_goblin(): animate_club(dt)
+	else: enemy_visual_x = move_toward(enemy_visual_x,target_x,2200*dt)
+	bubble_time = maxf(0,bubble_time-dt)
 	shake = move_toward(shake,0,dt*28)
 	flash = maxf(0,flash-dt)
 	hurt_flash = maxf(0,hurt_flash-dt)
@@ -553,6 +775,38 @@ func sprite(idx: int, center: Vector2, height: float, flip: bool = false, tint: 
 	if flip: d = Rect2(center.x-width/2,center.y-height,-width,height)
 	draw_texture_rect_region(ATLAS,d,r,tint)
 
+# Draws the club goblin facing left with the club arm rotated by club_rot and the
+# whole body tilted by lean. Same placement rules as sprite().
+func club_sprite(center: Vector2, height: float, tint: Color) -> void:
+	var r: Rect2 = regions[CLUB_SPRITE]
+	var body := PackedVector2Array([r.position])
+	body.append_array(PackedVector2Array([Vector2(762,r.position.y)]))
+	body.append_array(PackedVector2Array(CLUB_BODY_EDGE))
+	body.append_array(PackedVector2Array([Vector2(760,r.end.y),Vector2(r.position.x,r.end.y)]))
+	# The picture has no raised arm, so a plain one joins the elbow to the lifted fist.
+	if club_lift > 4:
+		var elbow: Vector2 = club_point(Vector2(706,706),center,height)
+		var fist: Vector2 = club_point(CLUB_WRIST-Vector2(6,club_lift-8),center,height)
+		draw_line(elbow,fist,Color("#14180c")*tint,height*0.125)
+		draw_line(elbow,fist,Color("#7f9a2f")*tint,height*0.085)
+	for part in [body,PackedVector2Array(CLUB_ARM)]:
+		var arm: bool = part.size() == CLUB_ARM.size()
+		var points := PackedVector2Array()
+		var uvs := PackedVector2Array()
+		for v in part:
+			var q: Vector2 = v
+			if arm: q = CLUB_WRIST+(q-CLUB_WRIST).rotated(club_rot)-Vector2(0,club_lift)
+			points.append(club_point(q,center,height))
+			uvs.append(v/ATLAS.get_size())
+		draw_polygon(points,PackedColorArray([tint]),uvs,ATLAS)
+
+# Turns a sheet position into a screen position for the goblin standing at center.
+func club_point(v: Vector2, center: Vector2, height: float) -> Vector2:
+	var r: Rect2 = regions[CLUB_SPRITE]
+	var feet := Vector2(r.get_center().x,r.end.y)
+	var q: Vector2 = (v-feet).rotated(lean)*(height/r.size.y)
+	return center+Vector2(-q.x,q.y) # minus x: the picture faces right, he faces left
+
 func frog_sprite(center: Vector2, height: float, flash_color: Color = Color.WHITE, stretch: float = 1.0) -> void:
 	var rank: int = mini(2,maxi(profile.shield,profile.armor))
 	sprite(rank,center,height,false,flash_color,stretch)
@@ -588,7 +842,7 @@ func title_draw() -> void:
 	draw_line(Vector2(58,225),Vector2(478,225),Color("#ad8b54"),2)
 	label_at("A tiny shield. An impossible journey.",Vector2(58,253),19,CREAM)
 	label_at("Act I • The Pond",Vector2(58,287),17,MUTED)
-	label_at("VERSION 0.1",Vector2(58,320),14,GOLD,BOLD)
+	label_at("GOBLIN TRAINING TEST  •  made from 0.1",Vector2(58,320),14,GOLD,BOLD)
 	draw_ellipse_shadow(Vector2(714,402),124,11)
 	frog_sprite(Vector2(708,403),265)
 	draw_arc(Vector2(735,280),152,-0.8,1.15,42,Color(1.0,0.77,0.35,0.55),4,true)
@@ -707,19 +961,37 @@ func combat_draw() -> void:
 	backdrop(ARENA_TEXTURES[current_level],0.10)
 	if current_level==4 and phase==2: draw_rect(Rect2(0,90,W,310),Color(0.65,0.12,0.07,0.12))
 	var ground: float = ground_y()
+	if awaken == AWAKEN_SLOW:
+		# Block out everything else: the world goes dark and only Frog, the club and
+		# a faint outline of who Frog could become are left.
+		draw_rect(Rect2(-20,0,W+40,H),Color(0.02,0.03,0.09,0.68))
+		sprite(2,Vector2(frog_x-30,ground),270,false,Color(1.0,0.82,0.45,minf(0.30,slow_real*0.3)))
 	var frog_pos := Vector2(frog_x,ground-frog_y)
 	var en_pos := Vector2(enemy_visual_x,ground)
 	draw_ellipse_shadow(Vector2(frog_x,ground+2),51,8)
+	# The archer steps back to watch the big swing.
+	if awaken != AWAKEN_NONE: sprite(6,Vector2(850,ground),139,true,Color(0.55,0.58,0.62))
 	draw_ellipse_shadow(Vector2(enemy_visual_x,ground+2),80 if current_level==4 else 52,8)
 	var windup: bool = not attack_queue.is_empty() and clock < float(attack_queue[0]["launch"])
 	var enemy_size: float = 220 if current_level==4 else float(125+current_level*7)
 	var en_offset := Vector2(sin(clock*4)*2,0)
-	if windup: en_offset.x += 6 + sin(clock*15)*4
+	if club_goblin(): en_offset = Vector2.ZERO # his feet must match the swing's reach
+	elif windup: en_offset.x += 6 + sin(clock*15)*4
 	if enemy_flash>0: en_offset.x += enemy_flash*45
-	if enemy_hp<=0: en_offset.x += (0.85-result_timer)*80
+	if enemy_hp<=0 and not training(): en_offset.x += (0.85-result_timer)*80
 	var tint := Color(1.3,0.72,0.64) if enemy_flash>0 else Color.WHITE
-	if enemy_hp<=0: tint.a = clampf(result_timer,0.12,0.85)
-	sprite(int(Data.LEVELS[current_level]["sprite"]),en_pos+en_offset,enemy_size,current_level in [1,2],tint)
+	if enemy_hp<=0 and not training(): tint.a = clampf(result_timer,0.12,0.85)
+	if club_goblin():
+		enemy_size = club_size()
+		club_sprite(en_pos+en_offset,enemy_size,tint)
+		if not attack_queue.is_empty() and not windup:
+			# Motion trail behind the club head, so a 0.42 s swing is easy to see.
+			var wrist: Vector2 = club_point(CLUB_WRIST-Vector2(0,club_lift),en_pos,enemy_size)
+			var tip: Vector2 = club_point(CLUB_WRIST+(Vector2(845,605)-CLUB_WRIST).rotated(club_rot)-Vector2(0,club_lift),en_pos,enemy_size)
+			var tip_angle: float = (tip-wrist).angle()
+			draw_arc(wrist,wrist.distance_to(tip),tip_angle,tip_angle+clampf(club_rot-CLUB_UP,0,1.0),16,Color(1,0.86,0.55,0.42),9,true)
+	else:
+		sprite(int(Data.LEVELS[current_level]["sprite"]),en_pos+en_offset,enemy_size,current_level in [1,2],tint)
 	if windup:
 		label_at("!",en_pos-Vector2(0,enemy_size+11),30,GOLD,BOLD,1)
 		draw_arc(en_pos-Vector2(0,enemy_size*0.63),enemy_size*0.57,0,TAU,36,Color(1,0.55,0.25,0.28),2,true)
@@ -732,7 +1004,14 @@ func combat_draw() -> void:
 	if not attack_queue.is_empty():
 		var next: Dictionary = attack_queue[0]
 		var remain: float = float(next["hit"])-clock
-		if remain<0.36 and remain>0:
+		if training() and remain<0.5 and remain>0:
+			# Practice ring: appears sooner, and turns green for exactly as long as a
+			# press will count. "Press on green" needs no reading of milliseconds.
+			var open: bool = remain<=early_window() or awaken==AWAKEN_SLOW
+			var ring: Color = GREEN if open else CREAM
+			draw_arc(frog_target(),15+remain*78,0,TAU,32,Color(ring,0.95),4 if open else 2,true)
+			if open: draw_circle(frog_target(),15+remain*78,Color(ring,0.16))
+		elif remain<0.36 and remain>0:
 			var cue: Color = GOLD if remain<=PERFECT_WINDOW else Color("#f4b56a")
 			draw_arc(frog_target(),15+remain*78,0,TAU,32,Color(cue,0.88),2,true)
 			if remain<=PARRY_WINDOW: draw_circle(frog_target(),12,Color(cue,0.15))
@@ -743,6 +1022,7 @@ func combat_draw() -> void:
 	for a in attack_queue:
 		if clock < float(a["launch"]): continue
 		var kind: String = str(a["kind"])
+		if kind == "club": continue # the goblin himself is the attack; nothing flies
 		var p: Vector2 = projectile_pos(a)
 		var c: Color = Color("#dca5ff") if kind=="orb" else Color("#ffb25f")
 		if kind=="arrow": c=Color("#f2e0a3")
@@ -764,30 +1044,54 @@ func combat_draw() -> void:
 	if feedback_time>0:
 		var opacity: float = minf(1.0,feedback_time*3)
 		label_at(feedback,Vector2(frog_x,ground-frog_y-132-(0.85-feedback_time)*20),20,Color(feedback_color,opacity),BOLD,1)
+	if bubble_time>0 and awaken != AWAKEN_SLOW:
+		var size: float = BOLD.get_string_size(bubble,HORIZONTAL_ALIGNMENT_LEFT,-1,16).x
+		var at := Vector2(clampf(enemy_visual_x,size/2+24,W-size/2-24),ground-enemy_size-64)
+		draw_rect(Rect2(at.x-size/2-13,at.y-21,size+26,33),CREAM)
+		draw_colored_polygon(PackedVector2Array([at+Vector2(-8,11),at+Vector2(8,11),at+Vector2(0,22)]),CREAM)
+		draw_string(BOLD,Vector2(at.x-size/2,at.y+1),bubble,HORIZONTAL_ALIGNMENT_LEFT,-1,16,DARK)
 	draw_set_transform(Vector2.ZERO)
 	if flash>0: draw_rect(Rect2(0,0,W,H),Color(1,0.83,0.45,flash*0.75))
 	if hurt_flash>0: draw_rect(Rect2(0,0,W,H),Color(0.9,0.13,0.1,hurt_flash*0.34))
 	draw_combat_hud()
+	if awaken == AWAKEN_SLOW:
+		# Stand-in words. The team has not agreed on the story, so swap these when it has.
+		label_at("Breathe.",Vector2(480,138),30,Color(GOLD,minf(1,slow_real*2)),TITLE,1)
+		label_at("Watch the club. Nothing else.",Vector2(480,176),30,Color(GOLD,clampf((slow_real-0.6)*2,0,1)),TITLE,1)
+		if slow_real >= SLOW_HOLD: label_at("PARRY!",Vector2(480,222),30+int(sin(real_clock*9)*2),GREEN,BOLD,1)
+	if intro:
+		panel(Rect2(150,128,660,238),Color(0.04,0.075,0.12,0.95))
+		label_at("FAR FROM HOME",Vector2(480,172),29,GOLD,TITLE,1)
+		label_at("Frog is lost. The goblins take Frog in.",Vector2(480,216),19,CREAM,FONT,1)
+		label_at("All they know how to do is attack.",Vector2(480,246),19,CREAM,FONT,1)
+		label_at("So that is what they teach.",Vector2(480,276),19,CREAM,FONT,1)
+		label_at("SPACE or CLICK to start",Vector2(480,332),16,GREEN,BOLD,1)
 
 func draw_combat_hud() -> void:
 	draw_rect(Rect2(0,0,W,91),Color(0.025,0.04,0.075,0.85))
 	label_at("FROG KNIGHT",Vector2(23,27),16,GOLD,BOLD)
-	for i in range(profile.hearts()):
-		heart(Vector2(23+i*29,40),i<hp)
-	label_at(str(Data.LEVELS[current_level]["enemy"]).to_upper(),Vector2(480,28),20,GOLD,TITLE,1)
-	bar(Rect2(299,39,362,17),float(enemy_hp)/enemy_max,Color("#c75164") if phase==2 else Color("#c18456"))
-	label_at("%d / %d" % [enemy_hp,enemy_max],Vector2(480,74),12,CREAM,FONT,1)
+	if training(): label_at("Practice: nobody gets hurt",Vector2(23,57),15,GREEN,BOLD)
+	else:
+		for i in range(profile.hearts()):
+			heart(Vector2(23+i*29,40),i<hp)
+	label_at("CLUB GOBLIN" if club_goblin() else str(Data.LEVELS[current_level]["enemy"]).to_upper(),Vector2(480,28),20,GOLD,TITLE,1)
+	if training():
+		# Fills up instead of draining: this is a lesson, not someone's health.
+		bar(Rect2(299,39,362,17),1.0-float(enemy_hp)/enemy_max,GREEN)
+		label_at("THE LAST LESSON" if awaken != AWAKEN_NONE else "%d of %d blocks" % [enemy_max-enemy_hp,enemy_max],Vector2(480,75),14,CREAM,BOLD,1)
+	else:
+		bar(Rect2(299,39,362,17),float(enemy_hp)/enemy_max,Color("#c75164") if phase==2 else Color("#c18456"))
+		label_at("%d / %d" % [enemy_hp,enemy_max],Vector2(480,74),12,CREAM,FONT,1)
 	label_at("%dx" % combo,Vector2(805,49),31,GOLD,BOLD,2)
-	label_at("PERFECT COMBO",Vector2(810,70),12,MUTED,BOLD,2)
+	label_at("BLOCKS IN A ROW" if training() else "PERFECT COMBO",Vector2(810,70),12,MUTED,BOLD,2)
 	draw_rect(Rect2(0,423,W,117),Color(0.025,0.04,0.07,0.89))
 	label_at("1-%d  •  %s" % [current_level+1,Data.LEVELS[current_level]["name"]],Vector2(24,446),16,GOLD,BOLD)
 	label_at("BEST  %dx    +%d BONUS COINS" % [best_combo,best_combo*3],Vector2(936,446),16,GOLD,BOLD,2)
 	label_at(pattern_name,Vector2(480,446),17,RED if phase==2 else CREAM,BOLD,1)
-	if clock < 1.9:
+	if clock < (3.2 if training() else 1.9) and not intro:
 		panel(Rect2(182,104,596,57),Color(0.04,0.075,0.12,0.86))
 		label_at(str(Data.LEVELS[current_level]["lesson"]).to_upper(),Vector2(480,126),15,GOLD,BOLD,1)
-		var tips: Array[String] = ["Tap parry just before the stone reaches your shield.","Wait through the wind-up. React to the actual strike.","One parry for each arrow in the volley.","Watch the orb; it speeds up near impact.","The King knows every trick. Stay sharp!"]
-		label_at(tips[current_level],Vector2(480,148),14,CREAM,FONT,1)
+		label_at(str(Data.LEVELS[current_level].get("tip",Data.LEVELS[current_level]["hint"] if current_level==3 else "The King knows every trick. Stay sharp!")),Vector2(480,148),14,CREAM,FONT,1)
 	var ready: bool = clock>=ready_at
 	var ready_ratio: float = 1.0 if ready else 1.0-clampf((ready_at-clock)/WHIFF_RECOVERY,0,1)
 	bar(Rect2(379,458,202,10),ready_ratio,GREEN if ready else GOLD)
@@ -800,18 +1104,19 @@ func result_draw() -> void:
 	var won: bool = screen!="fail"
 	panel(Rect2(56,57,848,357 if won else 421))
 	if won:
-		label_at("ACT I COMPLETE" if screen=="victory" else "ENCOUNTER CLEARED",Vector2(480,105),34,GOLD,TITLE,1)
-		label_at("The Goblin King has fallen!" if screen=="victory" else str(Data.LEVELS[current_level]["enemy"])+" defeated!",Vector2(480,140),20,CREAM,BOLD,1)
+		var first: bool = bool(Data.LEVELS[current_level].get("awaken",false))
+		label_at("ACT I COMPLETE" if screen=="victory" else ("FROG'S FIRST PARRY" if first else ("LESSON LEARNED" if training() else "ENCOUNTER CLEARED")),Vector2(480,105),34,GOLD,TITLE,1)
+		label_at("The Goblin King has fallen!" if screen=="victory" else ("From now on, your parries hit back." if first else ("The goblins are impressed." if training() else str(Data.LEVELS[current_level]["enemy"])+" defeated!")),Vector2(480,140),20,CREAM,BOLD,1)
 		frog_sprite(Vector2(183,338),157)
 		label_at("REWARD",Vector2(328,183),22,GOLD,TITLE)
 		label_at("Base reward",Vector2(328,217),17,MUTED)
 		label_at("+%d" % base_gain,Vector2(826,217),19,CREAM,BOLD,2)
-		label_at("Best perfect combo  •  %dx" % best_combo,Vector2(328,250),17,MUTED)
+		label_at(("Most blocks in a row  •  %dx" if training() else "Best perfect combo  •  %dx") % best_combo,Vector2(328,250),17,MUTED)
 		label_at("+%d" % bonus,Vector2(826,250),19,GOLD,BOLD,2)
 		draw_line(Vector2(328,265),Vector2(826,265),Color("#607e7c"),1)
 		label_at("TOTAL EARNED",Vector2(328,294),19,GREEN,BOLD)
 		coin_at(Vector2(757,288),gain,24)
-		label_at("Perfect: %d   Parried: %d   Hits taken: %d" % [perfect_count,normal_count,miss_count],Vector2(328,333),15,CREAM)
+		label_at("Blocked: %d   Missed: %d" % [normal_count,miss_count] if training() else "Perfect: %d   Parried: %d   Hits taken: %d" % [perfect_count,normal_count,miss_count],Vector2(328,333),15,CREAM)
 		label_at("Next act is coming in a future version." if screen=="victory" else "New level unlocked. Visit the blacksmith to upgrade.",Vector2(480,384),16,MUTED,FONT,1)
 	else:
 		label_at("THE KNIGHT HAS FALLEN",Vector2(480,123),35,RED,TITLE,1)
@@ -822,10 +1127,10 @@ func help_draw() -> void:
 	backdrop(POND,0.62)
 	panel(Rect2(28,24,904,426))
 	label_at("HOW TO PLAY",Vector2(52,72),35,GOLD,TITLE)
-	label_at("Every enemy is defeated using its own attacks.",Vector2(54,102),19,CREAM)
+	label_at("The goblins train you first. After level 3, your parries hit back.",Vector2(54,102),19,CREAM)
 	var items := [
 		["1. WATCH THE ATTACK","Read the wind-up and the glowing projectile. The ring shrinks as impact nears."],
-		["2. PARRY AT IMPACT","Tap SPACE or left click just before the bright tip reaches your shield."],
+		["2. PARRY AT IMPACT","Tap SPACE or left click as the attack reaches your shield. In training, press on green."],
 		["3. PERFECT TIMING","The last 75 ms grants double damage and a perfect streak. A normal parry still blocks."],
 		["4. KEEP THE RHYTHM","A successful parry lets you counter the next attack. Random taps cause recovery."],
 		["5. UPGRADE BETWEEN FIGHTS","Earn coins from clears and your highest consecutive perfect combo. Buy hearts or damage."]
