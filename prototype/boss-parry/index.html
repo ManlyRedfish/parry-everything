@@ -54,7 +54,7 @@
 </head>
 <body>
 <main>
-  <p class="note" id="stats-notice" hidden>This prototype records anonymous gameplay stats</p>
+  <p class="note" id="stats-notice" hidden>This prototype records anonymous gameplay stats, and a comment only if you send one</p>
   <canvas id="c" width="960" height="540" aria-label="Game area. Press space, click or tap to parry."></canvas>
   <div class="row">
     <button id="restart" title="R">Restart run</button>
@@ -95,6 +95,7 @@
   </p>
 </main>
 
+<script src="../telemetry/feedback.js"></script>
 <script src="../telemetry/session.js"></script>
 <script>
 /* ==========================================================================

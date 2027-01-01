@@ -66,7 +66,7 @@
   <h1>Parry Everything: sword parry prototype</h1>
   <p class="lead">Throwaway build for feeling out the timing. Press <b>Space</b>, <b>left click</b> or <b>tap</b> the arena to parry just as the sword lands. <b>R</b> restarts, <b>M</b> mutes.</p>
 
-  <p class="hint">This prototype records anonymous gameplay stats</p>
+  <p class="hint">This prototype records anonymous gameplay stats, and a comment only if you send one</p>
 
   <canvas id="game" width="960" height="540" aria-label="Game arena. Press Space or click to parry."></canvas>
 
@@ -89,6 +89,7 @@
   <textarea id="settings" readonly aria-label="Current settings as JSON"></textarea>
 </main>
 
+<script src="../telemetry/feedback.js"></script>
 <script src="../telemetry/session.js"></script>
 <script id="core">
 /* ==========================================================================

@@ -4,7 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import worker from './worker.js';
-import { sessionsCsv } from './export-csv.mjs';
+import { feedbackCsv, rankingCsv, sessionsCsv } from './export-csv.mjs';
 
 const origin = 'http://localhost';
 const path = '/api/session';
@@ -210,4 +210,89 @@ test('validates and exports Surrounded strikes', async () => {
   const [session_id, prototype, version, part, play_time_ms, finished, events] = writes[0];
   const csv = sessionsCsv([{ session_id, prototype, version, batch: part, play_time_ms, finished, events }]);
   assert.ok(csv.includes('""name"":""strike"",""crowd"":1,""flow"":4,""offsetMs"":null,""points"":320'));
+});
+
+/** An in-memory database with every migration, behind the same calls as D1. */
+function feedbackEnv() {
+  const db = new DatabaseSync(':memory:');
+  for (const file of ['0001_sessions.sql', '0002_feedback.sql']) {
+    db.exec(readFileSync(new URL('./migrations/' + file, import.meta.url), 'utf8'));
+  }
+  const prepare = sql => ({ bind: (...values) => ({ run: () => db.prepare(sql).run(...values) }) });
+  const env = {
+    STATS: { prepare, batch: async statements => statements.map(s => s.run()) },
+    INGEST_LIMIT: { limit: async () => assert.fail('Feedback must not use up the stats limit.') },
+    FEEDBACK_LIMIT: { limit: async () => ({ success: true }) }
+  };
+  const send = async (body, headers = {}) => (await worker.fetch(new Request(origin + '/api/feedback', {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body)
+  }), env)).status;
+  return { db, env, send };
+}
+
+test('feedback replaces earlier answers, leaves the order alone for a lone comment, and can be deleted', async () => {
+  const { db, send } = feedbackEnv();
+  const visitorId = crypto.randomUUID();
+  const comment = { prototype: 'goblin-training', best: 'slow time', worst: '', fix: '' };
+  const count = table => db.prepare('SELECT COUNT(*) AS n FROM ' + table).get().n;
+
+  assert.equal(await send({ visitorId, nickname: '', ranking: ['moon-parry', 'sword-parry'], comments: [] }), 204);
+  assert.equal(await send({ visitorId, nickname: 'Tad', ranking: null, comments: [comment] }), 204);
+  assert.equal(await send({ visitorId, nickname: 'Tad', ranking: null, comments: [{ ...comment, worst: 'a\nb' }] }), 204);
+  assert.deepEqual(JSON.parse(db.prepare('SELECT ranking FROM feedback_rankings').get().ranking), ['moon-parry', 'sword-parry']);
+  assert.equal(count('feedback_comments'), 1);
+  assert.equal(db.prepare('SELECT worst FROM feedback_comments').get().worst, 'a\nb');
+
+  // Someone else's blank answers must not touch this visitor's.
+  const blank = { ...comment, best: ' ' };
+  assert.equal(await send({ visitorId: crypto.randomUUID(), nickname: '', ranking: [], comments: [blank] }), 204);
+  assert.equal(count('feedback_comments') + count('feedback_rankings'), 2);
+  assert.equal(await send({ visitorId, nickname: '', ranking: [], comments: [blank] }), 204);
+  assert.equal(count('feedback_comments') + count('feedback_rankings'), 0);
+});
+
+test('feedback refuses long text, unknown games, repeats, extra fields, other sites and floods', async () => {
+  const { db, env, send } = feedbackEnv();
+  const good = { visitorId: crypto.randomUUID(), nickname: '', ranking: ['moon-parry'], comments: [] };
+  const comment = { prototype: 'moon-parry', best: 'x', worst: '', fix: '' };
+  for (const bad of [
+    { ...good, email: 'player@example.invalid' },
+    { ...good, nickname: 'x'.repeat(25) },
+    { ...good, ranking: ['moon-parry', 'moon-parry'] },
+    { ...good, ranking: ['nope'] },
+    { ...good, visitorId: 'me' },
+    { ...good, comments: [{ ...comment, best: 'x'.repeat(281) }] },
+    { ...good, comments: [{ ...comment, best: 'a\u0000b' }] },
+    { ...good, comments: [comment, comment] }
+  ]) assert.equal(await send(bad), 400);
+  assert.equal(await send(good, { Origin: 'https://example.invalid' }), 403);
+  assert.equal(await send({ ...good, nickname: 'x'.repeat(33_000) }), 413);
+  env.FEEDBACK_LIMIT.limit = async () => ({ success: false });
+  assert.equal(await send(good), 429);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM feedback_rankings').get().n, 0);
+});
+
+test('exports feedback without live formulas and ranks games by duels won', () => {
+  const ranking = (visitor_id, order) => ({ visitor_id, nickname: '', ranking: JSON.stringify(order), updated_on: '2027-01-02' });
+  const rankings = [ranking('a', ['moon-parry', 'sword-parry', 'pond-act']), ranking('b', ['sword-parry', 'pond-act'])];
+  const csv = feedbackCsv(rankings, [{
+    visitor_id: 'a', prototype: 'moon-parry', nickname: '=Tad', best: '=HYPERLINK("x")', worst: 'said "no"', fix: '', updated_on: '2027-01-03'
+  }]);
+  assert.equal(csv.trim().split('\r\n').length, 6);
+  assert.ok(csv.includes(`"a","'=Tad","moon-parry","1","3","'=HYPERLINK(""x"")","said ""no""","","2027-01-03"`));
+  // Sword won 2 of its 3 duels. Moon won both of its own.
+  assert.deepEqual(rankingCsv(rankings).trim().split('\r\n').slice(1), [
+    '"moon-parry","100","1","1","0"', '"sword-parry","67","2","1","0"', '"pond-act","0","2","0","2"'
+  ]);
+});
+
+// The game list exists in the page, the browser script and the Worker. A card
+// missing from one of them would fail only when a visitor tried to send it.
+test('every card on the main page can be ranked and stored', async () => {
+  const page = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+  const cards = [...page.matchAll(/data-game="([^"]+)"/g)].map(match => match[1]);
+  const window = {};
+  runInNewContext(readFileSync(new URL('./feedback.js', import.meta.url), 'utf8'), { window, location: { hostname: 'localhost' }, crypto });
+  assert.deepEqual(Object.keys(window.parryFeedback.games), cards);
+  assert.equal(await feedbackEnv().send({ visitorId: crypto.randomUUID(), nickname: '', ranking: cards, comments: [] }), 204);
 });

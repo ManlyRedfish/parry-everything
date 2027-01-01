@@ -85,8 +85,73 @@ export function sessionsCsv(rows) {
   return lines.join('');
 }
 
-/** Uses Cloudflare CLI credentials and a read-only, bounded-size SQL query. */
-function readRows(databaseId, local) {
+/**
+ * Comments are typed by strangers. Excel and Sheets run a cell that starts with
+ * one of these characters as a formula, so an apostrophe makes it plain text.
+ */
+function typedText(value) {
+  return /^[\s]*[=+\-@]/.test(value) ? "'" + value : value;
+}
+
+/**
+ * One row for each game a visitor ranked or commented on. rank 1 is their best,
+ * and ranked_of is how many games they ranked, since second of two and second
+ * of ten mean different things.
+ */
+export function feedbackCsv(rankings, comments) {
+  const rows = new Map();
+  const row = (from, prototype) => {
+    const key = from.visitor_id + '/' + prototype;
+    if (!rows.has(key)) {
+      rows.set(key, { visitor: from.visitor_id, nickname: from.nickname, prototype, rank: '', of: '', best: '', worst: '', fix: '', day: '' });
+    }
+    const found = rows.get(key);
+    if (from.updated_on > found.day) { found.day = from.updated_on; found.nickname = from.nickname; }
+    return found;
+  };
+  for (const entry of rankings) {
+    const order = JSON.parse(entry.ranking);
+    order.forEach((prototype, i) => Object.assign(row(entry, prototype), { rank: i + 1, of: order.length }));
+  }
+  for (const entry of comments) {
+    Object.assign(row(entry, entry.prototype), { best: entry.best, worst: entry.worst, fix: entry.fix });
+  }
+  return csvLine(['visitor_id', 'nickname', 'prototype', 'rank', 'ranked_of', 'best_moment', 'worst_moment', 'would_change', 'updated_on']) +
+    [...rows.values()].map(r => csvLine([
+      r.visitor, typedText(r.nickname), r.prototype, r.rank, r.of, typedText(r.best), typedText(r.worst), typedText(r.fix), r.day
+    ])).join('');
+}
+
+/**
+ * The combined order, best first. People rank different games, so an average
+ * place would be unfair: last of two looks better than third of ten. Instead
+ * each ranking counts as small duels, where a game beats every game placed
+ * below it, and win_percent is the share of its duels that it won.
+ */
+export function rankingCsv(rankings) {
+  const games = new Map();
+  for (const entry of rankings) {
+    const order = JSON.parse(entry.ranking);
+    order.forEach((prototype, i) => {
+      if (!games.has(prototype)) games.set(prototype, { prototype, people: 0, wins: 0, duels: 0, first: 0, last: 0 });
+      const game = games.get(prototype);
+      game.people++;
+      game.wins += order.length - 1 - i;
+      game.duels += order.length - 1;
+      // A ranking of one game compares nothing, so it has no first or last.
+      if (order.length > 1 && i === 0) game.first++;
+      if (order.length > 1 && i === order.length - 1) game.last++;
+    });
+  }
+  const share = game => game.duels ? game.wins / game.duels : -1;
+  return csvLine(['prototype', 'win_percent', 'people_who_ranked_it', 'times_first', 'times_last']) +
+    [...games.values()].sort((a, b) => share(b) - share(a) || b.people - a.people).map(g => csvLine([
+      g.prototype, g.duels ? Math.round(100 * share(g)) : '', g.people, g.first, g.last
+    ])).join('');
+}
+
+/** Uses Cloudflare CLI credentials and read-only, bounded-size SQL queries. */
+function readRows(databaseId, local, table, columnNames) {
   const cli = fileURLToPath(new URL('../../node_modules/.bin/cf', import.meta.url));
   const project = new URL('../../', import.meta.url);
   function query(sql) {
@@ -99,13 +164,12 @@ function readRows(databaseId, local) {
 
   // Freeze the high-water mark so newly arriving uploads cannot lengthen
   // or shift the export. Keyset pages stay small even with large batches.
-  const [[end]] = query('SELECT COALESCE(MAX(id), 0) FROM session_batches').rows;
+  const [[end]] = query('SELECT COALESCE(MAX(id), 0) FROM ' + table).rows;
   const rows = [];
   let cursor = 0;
   while (cursor < end) {
     const page = query(
-      'SELECT id, session_id, prototype, version, batch, play_time_ms, finished, events ' +
-      'FROM session_batches WHERE id > ' + cursor + ' AND id <= ' + end + ' ORDER BY id LIMIT 50'
+      'SELECT id, ' + columnNames + ' FROM ' + table + ' WHERE id > ' + cursor + ' AND id <= ' + end + ' ORDER BY id LIMIT 50'
     );
     if (!page.rows.length) break;
     for (const row of page.rows) rows.push(Object.fromEntries(page.columns.map((key, i) => [key, row[i]])));
@@ -116,12 +180,22 @@ function readRows(databaseId, local) {
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
+  // Without a report name the output stays the gameplay stats, as before.
+  const report = ['--feedback', '--ranking'].includes(args[1]) ? args.pop() : '';
   const local = args[0] === '--local';
   const databaseId = local ? '00000000-0000-4000-8000-000000000001' : args[0];
   if (args.length !== 1 || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(databaseId ?? '')) {
-    console.error('Usage: node prototype/telemetry/export-csv.mjs DATABASE_UUID|--local');
+    console.error('Usage: node prototype/telemetry/export-csv.mjs DATABASE_UUID|--local [--feedback|--ranking]');
     process.exitCode = 1;
   } else {
-    process.stdout.write(sessionsCsv(readRows(databaseId, local)));
+    const read = (table, columnNames) => readRows(databaseId, local, table, columnNames);
+    if (report) {
+      const rankings = read('feedback_rankings', 'visitor_id, nickname, ranking, updated_on');
+      process.stdout.write(report === '--ranking' ? rankingCsv(rankings)
+        : feedbackCsv(rankings, read('feedback_comments', 'visitor_id, prototype, nickname, best, worst, fix, updated_on')));
+    } else {
+      process.stdout.write(sessionsCsv(read('session_batches',
+        'session_id, prototype, version, batch, play_time_ms, finished, events')));
+    }
   }
 }

@@ -25,25 +25,84 @@
   a.card span { color: #c9d0e2; }
   footer { margin-top: 22px; font-size: 14px; color: #8a91a6; }
   footer a { color: #aab1c4; }
+  a { color: #ffd84d; }
+  #jump { display: inline-block; padding: 8px 0; }
+  li[data-game] { position: relative; }
+  li[data-game] a.card { padding-bottom: 50px; }
+  button { min-height: 44px; padding: 0 14px; font: inherit; color: inherit; background: #1f2434; border: 1px solid #4a5270;
+           border-radius: 8px; cursor: pointer; }
+  button:disabled { opacity: .35; cursor: default; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid #ffd84d; outline-offset: 1px; }
+  /* Sits over the card's empty bottom strip: a button can't be inside a link. */
+  .played { position: absolute; left: 6px; bottom: 4px; padding: 0 10px; font-size: 14px; color: #aab1c4; background: none; border: 0; text-decoration: underline; }
+  .played.on { color: #ffd84d; }
+  #rank { margin-top: 32px; padding-top: 8px; border-top: 1px solid #2d3346; }
+  h2 { font-size: 22px; margin: 16px 0 6px; }
+  #ranking { list-style: none; padding: 0; margin: 0 0 18px; display: grid; gap: 8px; }
+  .row { background: #14161f; border: 1px solid #2d3346; border-radius: 10px; padding: 6px 12px 6px 4px; }
+  .row.dragging { border-color: #ffd84d; background: #1f2434; }
+  .top { display: flex; align-items: center; gap: 8px; }
+  .top b { flex: 1; min-width: 0; }
+  /* touch-action lets a finger drag the row instead of scrolling the page. */
+  .handle { touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; width: 40px; line-height: 44px; text-align: center; color: #8a91a6; font-size: 20px; }
+  .place { color: #ffd84d; font-weight: 700; font-size: 20px; min-width: 24px; }
+  .place:empty { display: none; }
+  .arrow { width: 44px; padding: 0; }
+  .divider { padding: 10px 4px; text-align: center; font-size: 14px; color: #aab1c4; border-block: 1px dashed #4a5270; }
+  details { margin-left: 8px; }
+  summary { padding: 8px 0; color: #aab1c4; cursor: pointer; font-size: 14px; }
+  label { display: block; margin: 0 0 10px; color: #c9d0e2; }
+  textarea, input { box-sizing: border-box; display: block; width: 100%; margin-top: 4px; padding: 9px; font: 16px/1.4 inherit; font-family: inherit;
+                    color: #fff; background: #0a0c12; border: 1px solid #4a5270; border-radius: 6px; }
+  textarea { resize: vertical; }
+  input { max-width: 320px; margin-bottom: 14px; }
+  .quiet, #remove-all { min-height: 36px; padding: 0; font-size: 14px; color: #aab1c4; background: none; border: 0; text-decoration: underline; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  #send { background: #ffd84d; color: #14161f; border-color: #ffd84d; font-weight: 600; }
+  #status, #removed { margin: 12px 0; color: #e8ecf4; min-height: 1.5em; }
+  #privacy { font-size: 14px; margin-top: 18px; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 <main>
   <h1>Parry Everything: prototypes</h1>
-  <p>Ten prototype experiments. Space, click or tap to parry in all of them.</p>
+  <p>Ten prototype experiments. Space, click or tap to parry in all of them. Play a few, then put them in order, best to worst.</p>
+  <p><a id="jump" href="#rank" hidden>Rank them</a></p>
   <ul>
-    <li><a class="card" href="https://parry.manlyredfish.com/game/"><b>Frog Parries the Universe, version 0.1 (Godot)</b><span>Play Reed Crossing and the rest of Act I, The Pond.</span></a></li>
-    <li><a class="card" href="sword-parry/"><b>Sword parry</b><span>The core idea: one sword, one parry button, sliders for the timing.</span></a></li>
-    <li><a class="card" href="frog-fireball/"><b>Frog and fireball</b><span>A frog reflects fireballs. Perfect parries, a combo counter, speed-up, and Easy to Evil difficulty.</span></a></li>
-    <li><a class="card" href="rhythm-parry/"><b>Rhythm parry</b><span>Do attacks that land on a musical beat feel better than visual timing alone?</span></a></li>
-    <li><a class="card" href="moon-parry/"><b>Parry up to the moon</b><span>Does the joke work? Start by parrying a sword and end by parrying the moon.</span></a></li>
-    <li><a class="card" href="swarm-parry/"><b>Swarm parry</b><span>Rhythm or swarms? One-hit KO, or combos, damage and score? Try each with the same one button.</span></a></li>
-    <li><a class="card" href="boss-parry/"><b>Themed boss parry</b><span>Two bosses, eight attack phases, and a gear pick between fights.</span></a></li>
-    <li><a class="card" href="pond-act/"><b>Act I, the Pond</b><span>Learn three attack patterns across the pond, then face the duck.</span></a></li>
-    <li><a class="card" href="surrounded-parry/"><b>Surrounded</b><span>Attackers step in one at a time from every side. Tap to parry, hold to cash in your flow on a big strike.</span></a></li>
-    <li><a class="card" href="goblin-training/"><b>Goblin training (Godot)</b><span>The goblins teach Frog to block, then time slows for the first real parry. Made from a copy of version 0.1.</span></a></li>
+    <li data-game="frog-parries-the-universe" data-godot><a class="card" href="https://parry.manlyredfish.com/game/"><b>Frog Parries the Universe, version 0.1 (Godot)</b><span>Play Reed Crossing and the rest of Act I, The Pond.</span></a></li>
+    <li data-game="sword-parry"><a class="card" href="sword-parry/"><b>Sword parry</b><span>The core idea: one sword, one parry button, sliders for the timing.</span></a></li>
+    <li data-game="frog-fireball"><a class="card" href="frog-fireball/"><b>Frog and fireball</b><span>A frog reflects fireballs. Perfect parries, a combo counter, speed-up, and Easy to Evil difficulty.</span></a></li>
+    <li data-game="rhythm-parry"><a class="card" href="rhythm-parry/"><b>Rhythm parry</b><span>Do attacks that land on a musical beat feel better than visual timing alone?</span></a></li>
+    <li data-game="moon-parry"><a class="card" href="moon-parry/"><b>Parry up to the moon</b><span>Does the joke work? Start by parrying a sword and end by parrying the moon.</span></a></li>
+    <li data-game="swarm-parry"><a class="card" href="swarm-parry/"><b>Swarm parry</b><span>Rhythm or swarms? One-hit KO, or combos, damage and score? Try each with the same one button.</span></a></li>
+    <li data-game="boss-parry"><a class="card" href="boss-parry/"><b>Themed boss parry</b><span>Two bosses, eight attack phases, and a gear pick between fights.</span></a></li>
+    <li data-game="pond-act"><a class="card" href="pond-act/"><b>Act I, the Pond</b><span>Learn three attack patterns across the pond, then face the duck.</span></a></li>
+    <li data-game="surrounded-parry"><a class="card" href="surrounded-parry/"><b>Surrounded</b><span>Attackers step in one at a time from every side. Tap to parry, hold to cash in your flow on a big strike.</span></a></li>
+    <li data-game="goblin-training" data-godot><a class="card" href="goblin-training/"><b>Goblin training (Godot)</b><span>The goblins teach Frog to block, then time slows for the first real parry. Made from a copy of version 0.1.</span></a></li>
   </ul>
+  <section id="rank" hidden>
+    <h2>Best to worst</h2>
+    <p>Only rank the ones you played. Drag them, or use the arrows. Be brutal: "it's fine" doesn't help us.</p>
+    <p id="none">Nothing here yet. Play one, or press "I played this" on any card.</p>
+    <div id="answers">
+      <ol id="ranking"></ol>
+      <label for="nickname">Nickname (optional)</label>
+      <input id="nickname" autocomplete="off" placeholder="Anything but your real name">
+      <div class="actions">
+        <button id="send" type="button">Send to the team</button>
+        <button id="copy" type="button">Copy for Discord</button>
+      </div>
+      <p id="status" role="status"></p>
+      <textarea id="manual" rows="8" readonly hidden aria-label="Text to copy"></textarea>
+    </div>
+    <p id="privacy">Nothing is sent until you press Send. Your order, comments and nickname then go to the team and are never shown on this site. Please leave out real names and emails. A random number saved in this browser lets you change your answers later. It is not linked to your gameplay stats.
+      <button id="remove-all" type="button" hidden>Delete my answers</button></p>
+    <p id="removed" role="status"></p>
+  </section>
   <footer>Source and notes: <a href="https://github.com/ManlyRedfish/parry-everything/tree/main/prototype">prototype folder on GitHub</a>.</footer>
 </main>
+<script src="telemetry/feedback.js"></script>
+<script src="telemetry/rank.js"></script>
 </body>
 </html>

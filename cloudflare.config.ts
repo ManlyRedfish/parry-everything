@@ -31,7 +31,9 @@ export default defineConfig(({ mode }) => {
       },
       env: {
         STATS: bindings.d1({ id: databaseId ?? localDatabase }),
-        INGEST_LIMIT: bindings.rateLimit({ namespace: '1241702181', simple: { limit: 90, period: 60 } })
+        INGEST_LIMIT: bindings.rateLimit({ namespace: '1241702181', simple: { limit: 90, period: 60 } }),
+        // People send feedback a few times at most, so 20 a minute is plenty.
+        FEEDBACK_LIMIT: bindings.rateLimit({ namespace: '1241702182', simple: { limit: 20, period: 60 } })
       }
     }
   };

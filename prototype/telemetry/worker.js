@@ -45,6 +45,12 @@ const pondEvents = new Set(['start', 'phase', 'parry', 'hit', 'failed', 'cleared
 const surroundedEvents = new Set(['start', 'phase', 'parry', 'whiff', 'hit', 'strike', 'gameOver', 'won']);
 const bossGear = new Set(['none', 'helmet', 'shield', 'gloves']);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+// Every card on the main page, including the two Godot games without stats.
+// Keep in step with the list in feedback.js.
+const feedbackGames = new Set([...controls.keys(), 'goblin-training', 'frog-parries-the-universe']);
+const maxFeedbackBytes = 32 * 1024; // Ten full comments fit, even in scripts that use three bytes a letter.
+const maxText = 280;
+const maxNickname = 24;
 const fields = ['sessionId', 'prototype', 'version', 'batch', 'playTimeMs', 'finished', 'events'];
 
 function exactKeys(value, keys) {
@@ -122,23 +128,75 @@ function validBatch(value) {
     value.events.every(event => validEvent(event, keys, value.playTimeMs, value.prototype));
 }
 
+/** Plain text only: a string within its limit, with no control characters except line breaks and tabs. */
+function text(value, max) {
+  return typeof value === 'string' && value.length <= max && !/[\u0000-\u0008\u000b-\u001f\u007f]/.test(value);
+}
+
+/**
+ * Checks what a visitor chose to send. ranking is best to worst, or null when
+ * only a comment was sent. Unknown fields are refused, so nothing extra about
+ * a person can be stored by accident.
+ */
+function validFeedback(value) {
+  return exactKeys(value, ['visitorId', 'nickname', 'ranking', 'comments']) &&
+    typeof value.visitorId === 'string' && uuid.test(value.visitorId) && text(value.nickname, maxNickname) &&
+    (value.ranking === null || (Array.isArray(value.ranking) && noRepeats(value.ranking) &&
+      value.ranking.every(id => feedbackGames.has(id)))) &&
+    Array.isArray(value.comments) && value.comments.length <= feedbackGames.size &&
+    value.comments.every(c => exactKeys(c, ['prototype', 'best', 'worst', 'fix']) && feedbackGames.has(c.prototype) &&
+      text(c.best, maxText) && text(c.worst, maxText) && text(c.fix, maxText)) &&
+    noRepeats(value.comments.map(c => c.prototype));
+}
+
+function noRepeats(list) {
+  return new Set(list).size === list.length;
+}
+
+/**
+ * The statements that store one visitor's answers. Each replaces that visitor's
+ * earlier answer. An empty order or a blank comment deletes it instead, which
+ * is how the page's "Delete my answers" button works.
+ */
+function feedbackStatements(db, { visitorId, nickname, ranking, comments }) {
+  const statements = [];
+  if (ranking?.length) {
+    statements.push(db.prepare(
+      "INSERT INTO feedback_rankings (visitor_id, nickname, ranking, updated_on) VALUES (?, ?, ?, date('now')) " +
+      'ON CONFLICT (visitor_id) DO UPDATE SET nickname = excluded.nickname, ranking = excluded.ranking, updated_on = excluded.updated_on'
+    ).bind(visitorId, nickname, JSON.stringify(ranking)));
+  } else if (ranking) {
+    statements.push(db.prepare('DELETE FROM feedback_rankings WHERE visitor_id = ?').bind(visitorId));
+  }
+  for (const { prototype, best, worst, fix } of comments) {
+    statements.push(best.trim() || worst.trim() || fix.trim()
+      ? db.prepare(
+        "INSERT INTO feedback_comments (visitor_id, prototype, nickname, best, worst, fix, updated_on) VALUES (?, ?, ?, ?, ?, ?, date('now')) " +
+        'ON CONFLICT (visitor_id, prototype) DO UPDATE SET nickname = excluded.nickname, best = excluded.best, ' +
+        'worst = excluded.worst, fix = excluded.fix, updated_on = excluded.updated_on'
+      ).bind(visitorId, prototype, nickname, best, worst, fix)
+      : db.prepare('DELETE FROM feedback_comments WHERE visitor_id = ? AND prototype = ?').bind(visitorId, prototype));
+  }
+  return statements;
+}
+
 function reply(status, extraHeaders = {}) {
   return new Response(null, { status, headers: { 'Cache-Control': 'no-store', ...extraHeaders } });
 }
 
 // Content-Length is only an early rejection hint. Count actual bytes so
 // requests with a streamed body must satisfy the same limit.
-async function readBody(request) {
-  if (Number(request.headers.get('Content-Length')) > maxBytes) return reply(413);
+async function readBody(request, limit = maxBytes) {
+  if (Number(request.headers.get('Content-Length')) > limit) return reply(413);
   if (!request.body) return reply(400);
   const reader = request.body.getReader();
-  const bytes = new Uint8Array(maxBytes);
+  const bytes = new Uint8Array(limit);
   let size = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      if (size + value.length > maxBytes) {
+      if (size + value.length > limit) {
         await reader.cancel();
         return reply(413);
       }
@@ -154,12 +212,13 @@ async function readBody(request) {
 }
 
 export default {
-  /** Receives anonymous gameplay batches or forwards the Godot game request. */
+  /** Receives gameplay batches and visitor feedback, or forwards the Godot game request. */
   async fetch(request, env) {
     const url = new URL(request.url);
     // Game requests bypass the stats handler and its D1 and rate limit bindings.
     if (url.pathname === '/game' || url.pathname.startsWith('/game/')) return serveGame(request);
-    if (url.pathname !== '/api/session') return reply(404);
+    const isFeedback = url.pathname === '/api/feedback';
+    if (!isFeedback && url.pathname !== '/api/session') return reply(404);
     if (request.method !== 'POST') return reply(405, { Allow: 'POST' });
     if (request.headers.get('Origin') !== url.origin ||
         !/^application\/json(?:\s*;|$)/i.test(request.headers.get('Content-Type') ?? '')) return reply(403);
@@ -167,8 +226,21 @@ export default {
     try {
       // A single key per Cloudflare location bounds the endpoint even when
       // a script changes session IDs. The app never reads client IPs.
-      const { success } = await env.INGEST_LIMIT.limit({ key: 'session-ingest' });
+      // Feedback has its own, lower limit, so someone flooding the comment box
+      // can't stop gameplay stats, and the other way round.
+      const { success } = isFeedback
+        ? await env.FEEDBACK_LIMIT.limit({ key: 'feedback' })
+        : await env.INGEST_LIMIT.limit({ key: 'session-ingest' });
       if (!success) return reply(429, { 'Retry-After': '60' });
+      if (isFeedback) {
+        const feedback = await readBody(request, maxFeedbackBytes);
+        if (feedback instanceof Response) return feedback;
+        if (!validFeedback(feedback)) return reply(400);
+        const statements = feedbackStatements(env.STATS, feedback);
+        // One batch is one transaction: an order never arrives without its comments.
+        if (statements.length) await env.STATS.batch(statements);
+        return reply(204);
+      }
       const batch = await readBody(request);
       if (batch instanceof Response) return batch;
       if (!validBatch(batch)) return reply(400);
