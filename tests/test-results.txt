@@ -1,0 +1,79 @@
+Godot Engine v4.8.stable.official.6b1d9928d - https://godotengine.org
+
+PASS: test mode enabled
+PASS: all eight character atlas regions loaded
+PASS: new campaign starts with first stage
+PASS: map draws all navigation buttons
+PASS: map buttons select the intended level
+PASS: locked boss cannot start
+PASS: normal parry deflects and deals base damage
+PASS: perfect parry doubles damage and adds combo
+PASS: misses eventually defeat the player
+PASS: failed encounter does not grant clear reward
+PASS: early tap fails and costs a heart
+PASS: paused fight does not advance
+PASS: level 1 completed (reward)
+PASS: level 1 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 11.5850000000004 sec; perfect 5 normal 0 reward 45
+PASS: clear recorded
+PASS: next level unlocks
+PASS: reward includes highest combo bonus
+PASS: first clear funds first shield upgrade
+PASS: shield upgrades damage and deducts correct price
+PASS: level 2 completed (reward)
+PASS: level 2 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 17.7650000000008 sec; perfect 7 normal 0 reward 56
+PASS: clear recorded
+PASS: next level unlocks
+PASS: armor upgrade adds heart
+PASS: level 3 completed (reward)
+PASS: level 3 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 12.3600000000005 sec; perfect 10 normal 0 reward 76
+PASS: clear recorded
+PASS: next level unlocks
+PASS: level 4 completed (reward)
+PASS: level 4 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 18.5550000000006 sec; perfect 14 normal 0 reward 100
+PASS: clear recorded
+PASS: next level unlocks
+PASS: level 5 completed (victory)
+PASS: level 5 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 38.2600000000011 sec; perfect 28 normal 0 reward 169
+PASS: clear recorded
+PASS: next level unlocks
+PASS: boss reached both phases and final crown counter
+PASS: all five levels cleared
+PASS: level 1 completed (reward)
+PASS: level 1 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 18.4850000000006 sec; perfect 0 normal 8 reward 12
+PASS: replays give reduced clear reward
+PASS: shop navigable
+PASS: reset clears progress
+PASS: level 1 completed (reward)
+PASS: level 1 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 11.5850000000004 sec; perfect 5 normal 0 reward 45
+PASS: level 2 completed (reward)
+PASS: level 2 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 21.31 sec; perfect 9 normal 0 reward 62
+PASS: level 3 completed (reward)
+PASS: level 3 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 18.4950000000006 sec; perfect 14 normal 0 reward 88
+PASS: level 4 completed (reward)
+PASS: level 4 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 25.9249999999991 sec; perfect 19 normal 0 reward 115
+PASS: level 5 completed (victory)
+PASS: level 5 no damage taken
+PASS: combo tracks perfect parries
+  fight duration 49.8900000000071 sec; perfect 38 normal 0 reward 199
+PASS: entire act beatable without equipment
+TEST FAILURES: 0

@@ -1,77 +1,88 @@
-# ⚔️ Parry Everything
+# Frog Parries the Universe — Version 0.1
 
-**One button. Infinite absurdity.**
+An editable Godot 4 prototype of the first act, The Pond. The frog knight begins with a battered shield and torn tunic and fights everything by parrying incoming attacks. Four encounters teach distinct patterns, then the Goblin King combines them.
 
-A rhythm-inspired action game where your only ability is to parry.
-Start by deflecting a sword. Eventually, you're parrying the moon.
+## Run
 
-## 🎮 The Concept
+1. Extract the ZIP to a new folder.
+2. Launch Godot 4 (tested in Godot 4.8, Compatibility renderer).
+3. Click Import, select the extracted `FrogParriesTheUniverse/project.godot`, and open the project.
+4. Press F6 only if the main scene is open, or **F5** to launch the whole project.
+5. Click Begin Journey. Select Reed Crossing and Enter Level.
 
-Time your parries against increasingly ridiculous attacks.
+No add-ons, external services, or downloads are needed to run the project beyond Godot itself. This archive contains the editable project, not a standalone Windows executable.
 
-- Swords and arrows
-- Fireballs and charging giants
-- Castle walls and lightning
-- Meteorites and falling moons
-- The sun itself
-- Death
+## Controls
 
-Each successful parry delivers satisfying sound, hit-stop, screen shake,
-and spectacular effects.
+- A/D or left/right arrows: move within the left side of the arena.
+- W or Up: jump.
+- Space, left mouse click, J, or K: parry (all trigger the same action).
+- Escape: pause or return from menus.
+- Enter: start the selected encounter or retry after failure.
 
-## 🏆 Game Jam
+There is no regular attack or riposte button. Incoming attacks track the frog's shield position; movement is optional positioning in this version and does not dodge attacks. The bright projectile tip and shrinking ring show when the attack is arriving.
 
-Built for Asmongold’s $100,000 AI Game Jam 2027.
+## Act I
 
-- **Start:** January 1
-- **Submission:** January 28, 11:59 PM CT
-- **Finals:** February 1
+| Level | Enemy | Mechanics |
+|---|---|---|
+| 1-1 Reed Crossing | Goblin Scout | Single stones; two speeds |
+| 1-2 Mosswood Bridge | Club Goblin | Delayed wind-ups, double swings |
+| 1-3 Thornwood Watch | Goblin Archer | Triplets, irregular volleys |
+| 1-4 Witchlight Ruins | Goblin Hexer | Curving, accelerating orbs and staggered hits |
+| 1-5 The Goblin Throne | Goblin King | Two phases with combined attack patterns, faster second phase, final crown smash |
 
-[Official Game Jam](https://joinaigamejam.com/)
+A regular parry blocks the attack and reflects base damage. A perfect parry in the final 75 ms doubles it and increases the consecutive-perfect combo. Normal parries reset the perfect combo. Whiffs and misses reset it as well. A successful normal parry has only 100 ms of recovery; perfect parries reset the recovery immediately. A missed impact costs one heart. The maximum early parry window is 185 ms.
 
-See the [Game Design Document](docs/GAME_DESIGN.md) for proposed mechanics and open team decisions.
+## Progression
 
-## 🛠️ Development Roadmap
+- First clear: level reward plus three coins per highest consecutive perfect combo.
+- Replays remain available at 40% of the base reward, plus the combo bonus.
+- Shield ranks add four reflected damage per rank.
+- Armor ranks add one heart per rank.
+- Upgrades persist, and every fight restores all hearts.
+- Three visual gear silhouettes represent the increasing rank. The highest tier also has a gold aura.
+- The entire act can be beaten with starting gear. Upgrades shorten the fights and allow more mistakes.
+- The map records completed stages and best perfect combos, with the next stage unlocking on a successful clear.
+- Reset on the world map resets saved progress after confirmation.
 
-- [ ] Choose engine and establish project structure
-- [ ] Implement parry input and timing window
-- [ ] Create enemy attack telegraphs
-- [ ] Add hit feedback and sound effects
-- [ ] Build escalating encounters
-- [ ] Add menus and restart flow
-- [ ] Playtest and polish
-- [ ] Record gameplay trailer
-- [ ] Submit to the jam
+The Goblin King must be finished with one last crown parry after his health is depleted. Missing it costs a heart and lets him attempt it again.
 
-## 📋 Team Workflow
+## Design scope
 
-We use GitHub Issues and Projects to track tasks.
+Version 0.1 includes Act I only. The world overview and gear concept art show the future direction of the game. Visuals are original AI-assisted pixel-art backgrounds and a sprite atlas with procedural movement, effects, particles and hit-stop. Character animation uses idle, recoil and movement transforms rather than full hand-animated frames. Sound effects are included; no soundtrack is installed yet.
 
-**Board stages**
-Backlog → Ready → In Progress → Review → Done
+## Project structure
 
-### Task Labels
+- `main.tscn`: Main game scene.
+- `scripts/game.gd`: Screen flow, core combat, input, rendering and effects.
+- `scripts/levels.gd`: Encounter health, pattern sequences, prices and rewards.
+- `scripts/profile.gd`: Upgrade stats and save data.
+- `assets/`: Art, original sound effects and fonts.
+- `tests/smoke_test.gd`: Automated start-to-finish campaign, parry timing, upgrades and failure/reset checks.
+- `tests/save_test.gd`: Save roundtrip test. Use isolated user data as noted below.
+- `tests/visual_test.gd`: Captures rendered screens when run with a graphical display.
+- `licenses/`: Font license notices.
 
-- `gameplay`
-- `art`
-- `audio`
-- `ui`
-- `bug`
-- `submission`
+## Automated testing
 
-## 🚧 Project Status
+From the project directory, run:
 
-**Early planning**
+```sh
+godot --headless --editor --import --quit
+godot --headless --script res://tests/smoke_test.gd -- --frog-test
+```
 
-Engine, team roles, and implementation details are being finalized.
+The smoke test uses a temporary in-memory profile. It completes every level both with upgrades and in starting gear. It also checks normal and perfect timing, early misses, defeat, locked stages, navigation, rewards, upgrade prices, replay rewards, the boss final strike, and reset.
 
-## 🤝 Contributing
+For a save/load roundtrip, use an isolated Godot user-data folder because the test overwrites the game's save within that folder. On Linux:
 
-1. Pick an issue from the project board.
-2. Assign yourself to it.
-3. Create a feature branch.
-4. Open a pull request when ready for review.
+```sh
+XDG_DATA_HOME="$(mktemp -d)" godot --headless --script res://tests/save_test.gd
+```
 
-## 👥 Credits
+The game was also rendered and visually checked using the Compatibility renderer. Balance and feel remain prototype values for human playtesting.
 
-Created by the Parry Everything game jam team.
+## Credits
+
+Developed as an original game concept with AI-assisted code, art and sound effects. Fraunces and DejaVu font notices are included in the licenses folder.
