@@ -1,0 +1,1086 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rhythm parry prototype (throwaway)</title>
+<meta name="claude:search" content="A one-button rhythm parry game prototype. Attacks fly along a lane and land on the beat of a simple synthesised drum loop; press Space or tap to parry as each reaches the ring. Sliders change tempo, attack density and how strictly timing is judged, and the beat can be turned off to compare with visual timing. Dark canvas arena with a timing strip.">
+<!--
+  THROWAWAY PROTOTYPE. Not the game, and it does not choose an engine or an
+  audio direction. It exists so the team can FEEL the difference between the
+  options in docs/GAME_DESIGN.md section 4 (visual timing, beat-assisted, full
+  rhythm) before anyone votes.
+
+  One file, no build step, no external assets: shapes are drawn on a canvas and
+  every sound, including the backing beat, is synthesised with the Web Audio
+  API, so there is nothing to license.
+
+  Layout of this file:
+    1. CSS
+    2. The script tagged id="core": pure timing rules, no DOM, no audio. The Node test
+                           (test-timing.mjs) pulls this block out and runs it.
+    3. <script>            settings panel, audio, input and drawing.
+-->
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: #12131a; color: #e8e6df;
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 1000px; margin: 0 auto; padding: 14px; }
+  h1 { font-size: 19px; margin: 0 0 2px; }
+  p.sub { margin: 0 0 10px; color: #a9a7b8; }
+  /* touch-action: none stops a tap on the arena from scrolling or zooming the
+     page on phones, which would add delay to the one input that matters. */
+  canvas { display: block; width: 100%; height: auto; border-radius: 10px; background: #0c0d13; touch-action: none; cursor: pointer; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; align-items: center; }
+  button {
+    font: inherit; color: inherit; background: #262838; border: 1px solid #3c3f57;
+    border-radius: 7px; padding: 6px 12px; cursor: pointer;
+  }
+  button:hover { background: #30334a; }
+  button.on { background: #3d4a86; border-color: #6f82d8; }
+  .hint { color: #a9a7b8; font-size: 13px; }
+  fieldset { border: 1px solid #2d2f42; border-radius: 10px; margin: 12px 0; padding: 10px 14px; }
+  legend { padding: 0 6px; color: #c9c6da; font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 6px 22px; }
+  .ctl { display: grid; grid-template-columns: 1fr 120px 64px; gap: 8px; align-items: center; }
+  .ctl.check { grid-template-columns: 1fr auto; }
+  .ctl label { font-size: 14px; }
+  .ctl output { text-align: right; font-variant-numeric: tabular-nums; color: #c9c6da; font-size: 13px; }
+  .ctl small { grid-column: 1 / -1; color: #8a889b; margin-top: -4px; font-size: 12px; }
+  input[type=range] { width: 100%; }
+  textarea { width: 100%; height: 74px; background: #0c0d13; color: #c9c6da; border: 1px solid #2d2f42; border-radius: 8px; padding: 8px; font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+  kbd { background: #262838; border: 1px solid #3c3f57; border-radius: 4px; padding: 0 5px; font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Rhythm parry prototype</h1>
+  <p class="sub">Throwaway test. Does landing attacks on a musical beat feel better than visual timing alone? Nothing here is a team decision.</p>
+
+  <canvas id="arena" width="960" height="480" aria-label="Game arena. Press Space or tap to parry."></canvas>
+
+  <div class="row">
+    <button id="restart">Restart (R)</button>
+    <button id="mute">Mute (M)</button>
+    <span class="hint"><kbd>Space</kbd>, click or tap to start and to parry. Press as each attack fills the ring.</span>
+  </div>
+
+  <fieldset>
+    <legend>Quick comparisons</legend>
+    <div class="row" id="modes"></div>
+    <div class="row" id="strict"></div>
+    <div class="hint">Every round uses the same attack pattern, so the only thing that changes between rounds is what you changed.</div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Settings (remembered in this browser)</legend>
+    <div class="grid" id="panel"></div>
+    <div class="row"><button id="reset">Reset to defaults</button></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Last round and settings, to paste into a note</legend>
+    <textarea id="report" readonly></textarea>
+  </fieldset>
+</main>
+
+<script id="core">
+/* ==========================================================================
+ * CORE TIMING RULES
+ *
+ * Everything in this block is pure: it takes numbers in and gives results out,
+ * and never touches the page, the clock or the speakers. That is deliberate.
+ *   - The Node test can run it without a browser.
+ *   - Results depend only on timestamps in milliseconds, never on how many
+ *     frames were drawn, so a 30 fps laptop and a 240 Hz monitor are judged
+ *     identically (AGENTS.md: "use elapsed time ... test across frame rates").
+ *
+ * All times are "song milliseconds": 0 is the first beat of the count-in.
+ * ========================================================================== */
+(function (root) {
+  'use strict';
+
+  /* One bar is split into 8 slots (eighth notes), numbered 0 to 7. Slots
+   * 0, 2, 4, 6 are the four beats you would tap your foot to; the odd slots
+   * sit halfway between beats. Each list below is one bar of attacks.
+   *
+   * Three densities so the team can feel how much "rhythm" is too much:
+   *   1 Calm   - only beats 1 and 3. Lots of breathing room.
+   *   2 Steady - attacks on beats, with rests. The proposed default feel.
+   *   3 Busy   - adds off-beat attacks, which is where this starts to feel
+   *              like a rhythm game rather than a reaction game.
+   */
+  var BAR_PATTERNS = {
+    1: [[0, 4], [0, 4], [0, 4, 6], [0, 2, 4]],
+    2: [[0, 2, 4, 6], [0, 4, 6], [0, 2, 4], [0, 2, 6], [0, 4]],
+    3: [[0, 2, 3, 4, 6], [0, 3, 4, 6], [0, 2, 4, 5, 6], [0, 1, 2, 4, 6], [0, 2, 4, 6, 7]]
+  };
+
+  /* Beats of silence before the first attack. Four beats is one bar: enough
+   * to hear (or see) the tempo before having to act on it. */
+  var COUNT_IN_BEATS = 4;
+
+  /* Small seeded random generator (mulberry32, public domain algorithm).
+   * Why not Math.random: the whole point of this prototype is A/B comparison,
+   * so two rounds with different settings must face the SAME attack pattern.
+   * A fixed seed gives that; Math.random would not. */
+  function seededRandom(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function beatMs(cfg) { return 60000 / cfg.bpm; }
+
+  /**
+   * Build the list of attacks for one round.
+   * @param cfg  needs bpm, bars, density (1-3), onBeat (boolean).
+   * @returns    { notes: [{ t, bar, slot }], endT, beatMs } where t is the
+   *             impact time in song ms and endT is when the round is over.
+   *
+   * onBeat = false is the control group for the experiment: same number of
+   * attacks and roughly the same spacing, but each one is nudged off the
+   * grid by a random amount, so the music (if on) no longer tells you when
+   * to press and you must read the visuals. That is design option A in
+   * GAME_DESIGN.md; onBeat = true is option B.
+   */
+  function buildChart(cfg) {
+    var rnd = seededRandom(20270101);
+    var bm = beatMs(cfg);
+    var pats = BAR_PATTERNS[cfg.density] || BAR_PATTERNS[2];
+    var notes = [];
+    for (var bar = 0; bar < cfg.bars; bar++) {
+      /* First bar is always the gentlest pattern of its density so nobody
+       * is ambushed on the very first beat. Always consume one random number
+       * per bar so every density walks the generator the same way. */
+      var pick = Math.floor(rnd() * pats.length);
+      var slots = bar === 0 ? pats[0] : pats[pick];
+      for (var i = 0; i < slots.length; i++) {
+        notes.push({ t: (COUNT_IN_BEATS + bar * 4 + slots[i] / 2) * bm, bar: bar, slot: slots[i] });
+      }
+    }
+    if (!cfg.onBeat) {
+      /* Nudge each attack by up to 0.3 beat either way. Then push any attack
+       * that ended up closer than 0.4 beat to the one before it, because two
+       * attacks nearly on top of each other are unfair with one button and
+       * would say nothing about rhythm versus visual timing. */
+      var minGap = 0.4 * bm;
+      for (var j = 0; j < notes.length; j++) {
+        notes[j].t += (rnd() * 2 - 1) * 0.3 * bm;
+        if (j > 0 && notes[j].t < notes[j - 1].t + minGap) notes[j].t = notes[j - 1].t + minGap;
+      }
+    }
+    /* One extra bar after the last pattern bar so the final attack has room
+     * to be judged and the music can land a closing hit on a downbeat. */
+    var endT = (COUNT_IN_BEATS + cfg.bars * 4 + 1) * bm;
+    return { notes: notes, endT: endT, beatMs: bm };
+  }
+
+  /**
+   * Create the judge for one round.
+   * @param cfg    needs perfectMs, goodMs, whiffCooldownMs.
+   * @param chart  from buildChart.
+   *
+   * Judging is symmetric around the impact time (early and late are treated
+   * alike). That differs from the sword prototype, which allowed a long early
+   * window and a short late one. Symmetric is the rhythm-game convention, and
+   * it is the fair choice when the cue is a beat you can anticipate rather
+   * than a blade you react to.
+   *
+   * Returned object:
+   *   press(t)   the player pressed at song time t. Returns one of
+   *              { type: 'perfect' | 'good', index, offset }  offset < 0 is early
+   *              { type: 'whiff', nearest }   nothing in range; nearest is the
+   *                                           signed ms to the closest pending
+   *                                           attack, or null
+   *              { type: 'locked' }           ignored, still in whiff cooldown
+   *   update(t)  call every frame. Returns the indexes of attacks that have
+   *              now gone past un-parried (they hit the player).
+   *   stats()    running totals, see below.
+   *   notes      the attacks, each with state 'pending' | 'perfect' | 'good' | 'miss'.
+   */
+  function createRound(cfg, chart) {
+    var perfect = cfg.perfectMs;
+    /* Guard against sliders being dragged so "good" is tighter than "perfect". */
+    var good = Math.max(cfg.goodMs, perfect);
+    var notes = chart.notes.map(function (n) { return { t: n.t, bar: n.bar, slot: n.slot, state: 'pending', offset: null }; });
+    var firstPending = 0;          // everything before this index is judged; avoids rescanning old attacks
+    var lockedUntil = -Infinity;
+    var whiffs = 0, streak = 0, bestStreak = 0;
+
+    function press(t) {
+      if (t < lockedUntil) return { type: 'locked' };
+      /* Pick the NEAREST pending attack inside the good window, not the
+       * earliest. With off-beat attacks two windows can overlap; "earliest"
+       * would hand a press meant for the second attack to one the player had
+       * already given up on, and then the second would hit them too. */
+      var best = -1, bestAbs = Infinity, nearest = null;
+      for (var i = firstPending; i < notes.length; i++) {
+        var n = notes[i];
+        if (n.state !== 'pending') continue;
+        var off = t - n.t;
+        if (nearest === null || Math.abs(off) < Math.abs(nearest)) nearest = off;
+        if (Math.abs(off) <= good && Math.abs(off) < bestAbs) { best = i; bestAbs = Math.abs(off); }
+        if (n.t - t > good) break;   // attacks are in time order, nothing later can be in range
+      }
+      if (best < 0) {
+        /* A press that hits nothing locks the button briefly. Without this,
+         * hammering the button would always catch something. It is also the
+         * cost of panicking early: the lock can run into the real window. */
+        lockedUntil = t + cfg.whiffCooldownMs;
+        whiffs++;
+        streak = 0;
+        return { type: 'whiff', nearest: nearest };
+      }
+      var hit = notes[best];
+      hit.offset = t - hit.t;
+      hit.state = Math.abs(hit.offset) <= perfect ? 'perfect' : 'good';
+      streak++;
+      if (streak > bestStreak) bestStreak = streak;
+      return { type: hit.state, index: best, offset: hit.offset };
+    }
+
+    function update(t) {
+      var missed = [];
+      for (var i = firstPending; i < notes.length; i++) {
+        var n = notes[i];
+        if (n.t + good >= t) break;                 // this one can still be parried, and so can all later ones
+        if (n.state === 'pending') { n.state = 'miss'; streak = 0; missed.push(i); }
+      }
+      while (firstPending < notes.length && notes[firstPending].state !== 'pending') firstPending++;
+      return missed;
+    }
+
+    /* Score is only there to make two rounds comparable at a glance:
+     * perfect 100, good 50, miss 0, and each whiff costs 25 so that mashing
+     * scores worse than playing. accuracy is score as a share of the maximum. */
+    function stats() {
+      var s = { perfect: 0, good: 0, miss: 0, pending: 0, whiffs: whiffs, streak: streak, bestStreak: bestStreak, total: notes.length };
+      var sum = 0, sumSq = 0, hits = 0;
+      notes.forEach(function (n) {
+        s[n.state]++;
+        if (n.offset !== null) { sum += n.offset; sumSq += n.offset * n.offset; hits++; }
+      });
+      s.score = s.perfect * 100 + s.good * 50 - whiffs * 25;
+      s.accuracy = notes.length ? Math.max(0, s.score) / (notes.length * 100) : 0;
+      /* meanOffset tells a tester whether they are pressing consistently
+       * early or late (often an audio delay problem, not a skill problem).
+       * spread is the standard deviation: how steady they are. */
+      s.meanOffset = hits ? sum / hits : 0;
+      s.spread = hits ? Math.sqrt(Math.max(0, sumSq / hits - s.meanOffset * s.meanOffset)) : 0;
+      return s;
+    }
+
+    return { press: press, update: update, stats: stats, notes: notes, endT: chart.endT };
+  }
+
+  root.RhythmCore = {
+    COUNT_IN_BEATS: COUNT_IN_BEATS,
+    beatMs: beatMs,
+    buildChart: buildChart,
+    createRound: createRound
+  };
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+</script>
+
+<script>
+/* ==========================================================================
+ * BROWSER SHELL: settings, audio, input, drawing.
+ * ========================================================================== */
+(function () {
+  'use strict';
+  var Core = window.RhythmCore;
+
+  /* ---------------------------------------------------------------- settings
+   * Every default is a placeholder picked to be forgiving. None is a team
+   * decision. Units are in the labels. */
+  var DEFAULTS = {
+    bpm: 110,             // beats per minute. 110 is a relaxed walking-pace groove; beats are 545 ms apart.
+    density: 2,           // 1 calm, 2 steady, 3 busy (see BAR_PATTERNS)
+    bars: 12,             // round length. 12 bars at 110 BPM is about 26 seconds: long enough to settle in, short enough to replay.
+    approachBeats: 2,     // how many beats an attack is visible before it lands. Fewer = more reaction, more = more anticipation.
+    onBeat: true,         // attacks land on the beat grid (true) or at nudged, unmusical times (false)
+    music: true,          // backing beat audible
+    perfectMs: 45,        // press within +/- this of the impact for PERFECT
+    goodMs: 110,          // press within +/- this for GOOD; outside it the attack hits you
+    whiffCooldownMs: 300, // button lock after a press that hits nothing
+    audioOffsetMs: 0,     // delay visuals and judging to match slow speakers (Bluetooth can be 150 ms or more)
+    beatGrid: true,       // scrolling beat lines in the lane
+    beatPulse: true,      // ring and lamps pulse on the beat
+    timingBar: true,      // strip showing how early or late each press was
+    callNotes: true,      // enemy plays the note you must answer as each attack launches
+    layers: true,         // backing track fills out as your streak grows
+    volume: 70            // percent
+  };
+  var STORE_KEY = 'rhythm-parry-prototype-v1';
+  var cfg = Object.assign({}, DEFAULTS);
+  /* localStorage can throw in private windows and sandboxed frames; the
+   * prototype must still run there, just without remembering sliders. */
+  try {
+    var saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+    if (saved) Object.keys(DEFAULTS).forEach(function (k) { if (typeof saved[k] === typeof DEFAULTS[k]) cfg[k] = saved[k]; });
+  } catch (e) {}
+  function saveCfg() { try { localStorage.setItem(STORE_KEY, JSON.stringify(cfg)); } catch (e) {} }
+
+  /* restart: true means the setting changes the attack schedule itself, so a
+   * round in progress is abandoned rather than judged on mixed rules. */
+  var CONTROLS = [
+    { key: 'bpm', label: 'Tempo', unit: ' BPM', min: 70, max: 170, step: 5, restart: true, note: 'Beats per minute. Higher is faster.' },
+    { key: 'density', label: 'Attack density', unit: '', min: 1, max: 3, step: 1, restart: true, note: '1 calm, 2 steady, 3 adds off-beat attacks.' },
+    { key: 'approachBeats', label: 'Warning time', unit: ' beats', min: 1, max: 4, step: 0.5, restart: true, note: 'How long an attack is on screen before it lands.' },
+    { key: 'bars', label: 'Round length', unit: ' bars', min: 4, max: 24, step: 2, restart: true },
+    { key: 'perfectMs', label: 'Perfect window', unit: ' ms', min: 15, max: 100, step: 5, pm: true, note: 'How close to the beat counts as perfect.' },
+    { key: 'goodMs', label: 'Good window', unit: ' ms', min: 40, max: 200, step: 5, pm: true, note: 'Outside this, the attack hits you.' },
+    { key: 'whiffCooldownMs', label: 'Lock after an empty press', unit: ' ms', min: 0, max: 500, step: 25, note: 'What stops button mashing.' },
+    { key: 'audioOffsetMs', label: 'Sound delay fix', unit: ' ms', min: -50, max: 300, step: 5, note: 'Raise this if you always score "late" on wireless headphones.' },
+    { key: 'volume', label: 'Volume', unit: '%', min: 0, max: 100, step: 5 },
+    { key: 'onBeat', label: 'Attacks land on the beat', check: true, restart: true },
+    { key: 'music', label: 'Backing beat plays', check: true },
+    { key: 'callNotes', label: 'Enemy calls the note, you answer it', check: true },
+    { key: 'layers', label: 'Music builds with your streak', check: true },
+    { key: 'beatGrid', label: 'Show beat lines in the lane', check: true },
+    { key: 'beatPulse', label: 'Pulse the ring and lamps on the beat', check: true },
+    { key: 'timingBar', label: 'Show early / late strip', check: true }
+  ];
+  /* One-click setups for the comparisons the team actually wants to make. */
+  var MODES = [
+    { label: 'On the beat, with music', set: { onBeat: true, music: true } },
+    { label: 'On the beat, silent', set: { onBeat: true, music: false } },
+    { label: 'Off the beat, with music', set: { onBeat: false, music: true } },
+    { label: 'Off the beat, silent', set: { onBeat: false, music: false } }
+  ];
+  /* Windows are half-widths. For scale: one frame at 60 fps is about 17 ms,
+   * so "Strict" perfect is roughly a three-frame target in total. */
+  var STRICTNESS = [
+    { label: 'Loose judging', set: { perfectMs: 70, goodMs: 150 } },
+    { label: 'Normal judging', set: { perfectMs: 45, goodMs: 110 } },
+    { label: 'Strict judging', set: { perfectMs: 25, goodMs: 60 } }
+  ];
+
+  var panel = document.getElementById('panel');
+  var refreshers = [];   // functions that re-read cfg into the widgets after a preset or reset
+  function buildPanel() {
+    CONTROLS.forEach(function (c) {
+      var wrap = document.createElement('div');
+      wrap.className = 'ctl' + (c.check ? ' check' : '');
+      var id = 'c-' + c.key;
+      var label = document.createElement('label');
+      label.htmlFor = id; label.textContent = c.label;
+      var input = document.createElement('input');
+      input.id = id;
+      wrap.appendChild(label);
+      if (c.check) {
+        input.type = 'checkbox';
+        input.addEventListener('change', function () { setCfg(c.key, input.checked); input.blur(); });
+        wrap.appendChild(input);
+        refreshers.push(function () { input.checked = cfg[c.key]; });
+      } else {
+        input.type = 'range'; input.min = c.min; input.max = c.max; input.step = c.step;
+        var out = document.createElement('output');
+        var show = function () { out.textContent = (c.pm ? '\u00B1' : '') + cfg[c.key] + c.unit; };
+        input.addEventListener('input', function () { setCfg(c.key, Number(input.value)); show(); });
+        /* Blur after dragging so Space goes back to parrying instead of
+         * nudging whichever slider was touched last. */
+        input.addEventListener('change', function () { input.blur(); });
+        wrap.appendChild(input); wrap.appendChild(out);
+        refreshers.push(function () { input.value = cfg[c.key]; show(); });
+      }
+      if (c.note) { var s = document.createElement('small'); s.textContent = c.note; wrap.appendChild(s); }
+      panel.appendChild(wrap);
+    });
+    presetRow('modes', MODES);
+    presetRow('strict', STRICTNESS);
+    refreshPanel();
+  }
+  function presetRow(id, list) {
+    var row = document.getElementById(id);
+    list.forEach(function (p) {
+      var b = document.createElement('button');
+      b.textContent = p.label;
+      b.addEventListener('click', function () {
+        Object.keys(p.set).forEach(function (k) { setCfg(k, p.set[k]); });
+        refreshPanel(); b.blur();
+      });
+      row.appendChild(b);
+      refreshers.push(function () {
+        b.classList.toggle('on', Object.keys(p.set).every(function (k) { return cfg[k] === p.set[k]; }));
+      });
+    });
+  }
+  function refreshPanel() { refreshers.forEach(function (f) { f(); }); writeReport(); }
+  function setCfg(key, value) {
+    if (cfg[key] === value) return;
+    cfg[key] = value;
+    saveCfg();
+    var c = CONTROLS.filter(function (x) { return x.key === key; })[0];
+    if (c && c.restart && state === 'playing') toReady('Setting changed. Press to start again.');
+    if (key === 'volume') applyVolume();
+    refreshers.forEach(function (f) { f(); });
+    writeReport();
+  }
+
+  /* ------------------------------------------------------------------- audio
+   * The AudioContext is created on the first key press or tap, because
+   * browsers refuse to start audio before the user interacts with the page.
+   *
+   * Signal path:
+   *   music voices -> musicBus -> duck --+
+   *   parry / effect voices -------------+-> master -> compressor -> speakers
+   *   lead voices also feed -> echo -> master
+   *
+   *   musicBus  one per round, so "Restart" or the music toggle can silence
+   *             notes that were already queued (queued notes cannot be
+   *             un-scheduled, but their bus can be turned down).
+   *   duck      dips the backing track for a moment when an attack hits you,
+   *             so a miss is heard as the music stumbling, not only as a thud.
+   *   compressor keeps kick + bass + chords + lead from clipping when they
+   *             all land on the same beat, which they do constantly here.
+   */
+  var ctx = null, master = null, duck = null, echo = null, echoIn = null, musicBus = null, noiseBuf = null, muted = false;
+  function ensureAudio() {
+    if (ctx) return ctx;
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return null;            // no Web Audio: the game still runs on visuals alone
+    try {
+      ctx = new AC();
+      var comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -14; comp.ratio.value = 4; comp.attack.value = 0.004; comp.release.value = 0.18;
+      comp.connect(ctx.destination);
+      master = ctx.createGain(); master.connect(comp);
+      duck = ctx.createGain(); duck.connect(master);
+      /* A short feedback echo on melodic voices only. It fills the gaps
+       * between notes so single parry notes sound like part of a tune, and
+       * it is tempo-synced in startRound so repeats fall on the grid.
+       * Drums and bass stay dry; echo on them would smear the very pulse
+       * the player is trying to follow. */
+      echoIn = ctx.createGain(); echoIn.gain.value = 0.28;
+      echo = ctx.createDelay(1.5);
+      var fb = ctx.createGain(); fb.gain.value = 0.32;
+      var damp = ctx.createBiquadFilter(); damp.type = 'lowpass'; damp.frequency.value = 2400;
+      echoIn.connect(echo); echo.connect(damp); damp.connect(fb); fb.connect(echo); damp.connect(master);
+      applyVolume();
+      /* One second of white noise, reused for snare, hats and crash. Drums
+       * are mostly filtered noise, and one shared buffer is cheaper than
+       * making random samples per hit. */
+      noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
+      var d = noiseBuf.getChannelData(0);
+      for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    } catch (e) { ctx = null; }
+    return ctx;
+  }
+  function applyVolume() { if (master) master.gain.value = muted ? 0 : cfg.volume / 100; }
+
+  /* Fade out and drop the current round's music bus (see signal path). */
+  function killMusic() {
+    if (!musicBus) return;
+    var old = musicBus; musicBus = null;
+    old.gain.setTargetAtTime(0, ctx.currentTime, 0.02);
+    setTimeout(function () { try { old.disconnect(); } catch (e) {} }, 400);
+  }
+  function newMusicBus() {
+    killMusic();
+    musicBus = ctx.createGain();
+    musicBus.connect(duck);
+  }
+
+  /**
+   * Play one synthesised note.
+   * o.type   oscillator shape          o.f / o.f1  start / end frequency (Hz)
+   * o.dur    seconds                   o.gain      peak level
+   * o.at     AudioContext time; omitted = now. Scheduling by audio-clock
+   *          time, instead of calling start() from a timer, is what keeps
+   *          the beat steady: timers and frames wobble by several ms, the
+   *          audio clock does not.
+   * o.attack seconds to reach peak (default near-instant; pads use more)
+   * o.lp     optional low-pass cutoff in Hz, o.lp1 sweeps it. A falling
+   *          cutoff is what makes a raw sawtooth sound like a plucked bass
+   *          instead of a buzzer.
+   * o.out    destination node (default master)   o.echo  also send to echo
+   */
+  function voice(o) {
+    if (!ctx) return;
+    var t = o.at === undefined ? ctx.currentTime : o.at;
+    var osc = ctx.createOscillator(), g = ctx.createGain(), last = osc;
+    osc.type = o.type;
+    osc.frequency.setValueAtTime(o.f, t);
+    if (o.f1 && o.f1 !== o.f) osc.frequency.exponentialRampToValueAtTime(Math.max(1, o.f1), t + o.dur);
+    if (o.lp) {
+      var f = ctx.createBiquadFilter(); f.type = 'lowpass';
+      f.frequency.setValueAtTime(o.lp, t);
+      if (o.lp1) f.frequency.exponentialRampToValueAtTime(o.lp1, t + o.dur);
+      osc.connect(f); last = f;
+    }
+    var a = o.attack || 0.003;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(o.gain, t + a);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + o.dur);
+    last.connect(g); g.connect(o.out || master);
+    if (o.echo) g.connect(echoIn);
+    osc.start(t); osc.stop(t + o.dur + 0.03);
+  }
+  function noise(dur, gain, filterType, freq, at, out) {
+    if (!ctx) return;
+    var t = at === undefined ? ctx.currentTime : at;
+    var src = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+    src.buffer = noiseBuf;
+    f.type = filterType; f.frequency.value = freq;
+    g.gain.setValueAtTime(gain, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f); f.connect(g); g.connect(out || master);
+    src.start(t); src.stop(t + dur + 0.03);
+  }
+  /* MIDI note number to Hz (69 = the A above middle C = 440 Hz). The song is
+   * written in note numbers because "one step up the scale" is readable as
+   * +2 and unreadable as x1.1225. */
+  function hz(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+
+  var drum = {
+    /* Pitch drop gives the thump; the tiny noise click gives the front edge
+     * that makes each beat easy to locate even on laptop speakers. */
+    kick:  function (at) { voice({ type: 'sine', f: 165, f1: 44, dur: 0.26, gain: 0.95, at: at, out: musicBus }); noise(0.012, 0.25, 'highpass', 3000, at, musicBus); },
+    snare: function (at, g) { noise(0.17, 0.4 * (g || 1), 'bandpass', 1900, at, musicBus); voice({ type: 'triangle', f: 215, f1: 150, dur: 0.1, gain: 0.3 * (g || 1), at: at, out: musicBus }); },
+    hat:   function (at, g) { noise(0.035, g, 'highpass', 8000, at, musicBus); },
+    open:  function (at) { noise(0.2, 0.09, 'highpass', 6500, at, musicBus); },
+    crash: function (at) { noise(0.9, 0.16, 'highpass', 4500, at, musicBus); },
+    stick: function (at) { voice({ type: 'square', f: 1500, dur: 0.03, gain: 0.2, at: at, out: musicBus }); }
+  };
+
+  /* ---- The song, written for this prototype (no outside music). ----------
+   * Key of A minor, eight bars that loop. Each bar has:
+   *   bass   root note of the chord
+   *   chord  three notes for the soft pad and the arpeggio
+   *   tune   the melody, one note per eighth-note slot
+   *
+   * The important design choice: THE BACKING TRACK NEVER PLAYS THE TUNE.
+   * The tune is played only by the player's parries. Each attack carries the
+   * melody note for the slot it lands on, so a clean streak performs the
+   * melody and a miss leaves a hole in it. That is what ties the button to
+   * the music, instead of music merely running alongside.
+   *
+   * Bars 1-4 (Am F C G) are the settled half; bars 5-8 (Am F Dm E) climb and
+   * end on E with a G sharp in the tune, which pulls the ear back to A minor
+   * and makes the loop point feel like an arrival instead of a seam.
+   */
+  var SONG = [
+    { bass: 45, chord: [57, 60, 64], tune: [69, 71, 72, 74, 76, 74, 72, 71] },  // A minor
+    { bass: 41, chord: [57, 60, 65], tune: [72, 74, 77, 76, 72, 69, 72, 74] },  // F
+    { bass: 48, chord: [55, 60, 64], tune: [76, 74, 72, 74, 76, 79, 76, 74] },  // C
+    { bass: 43, chord: [55, 59, 62], tune: [74, 71, 74, 76, 79, 76, 74, 71] },  // G
+    { bass: 45, chord: [57, 60, 64], tune: [69, 72, 76, 81, 76, 72, 76, 74] },  // A minor
+    { bass: 41, chord: [57, 60, 65], tune: [77, 76, 72, 69, 72, 76, 77, 76] },  // F
+    { bass: 38, chord: [57, 62, 65], tune: [74, 77, 81, 77, 74, 77, 76, 74] },  // D minor
+    { bass: 40, chord: [56, 59, 64], tune: [76, 80, 83, 80, 76, 71, 76, 80] }   // E
+  ];
+  var BASS_STEPS = [0, 3, 6];                   // pushed, syncopated bass against the square kick
+  var ARP_ORDER = [0, 1, 2, 1, 0, 2, 1, 2];     // which chord note the arpeggio plays on each slot
+
+  /* How full the arrangement is: 0 drums, bass and pad; 1 adds the arpeggio
+   * and open hat; 2 adds a higher arpeggio and claps. With "music builds
+   * with your streak" on, this follows the current streak, so playing well
+   * is rewarded by the track opening up and a miss strips it back. With it
+   * off the arrangement sits at level 1 the whole time. */
+  function intensity() {
+    if (!cfg.layers) return 1;
+    var s = round.judge.stats().streak;
+    return s >= 10 ? 2 : s >= 4 ? 1 : 0;
+  }
+
+  /* Schedule one eighth-note step of backing music. step 0 is the first
+   * count-in beat; `at` is the AudioContext time the step should sound. */
+  function scheduleStep(step, at) {
+    var stepSec = round.chart.beatMs / 2000;
+    var countInSteps = Core.COUNT_IN_BEATS * 2;
+    if (step < countInSteps) {
+      if (step % 2 === 0) drum.stick(at);       // count-in: four stick clicks
+      if (step === countInSteps - 2) drum.snare(at, 0.6);
+      if (step === countInSteps - 1) drum.snare(at, 0.9);   // two-hit pickup into bar 1
+      return;
+    }
+    var s = step - countInSteps, slot = s % 8, bar = Math.floor(s / 8);
+    if (bar >= round.cfg.bars) {
+      /* The closing bar: one held A minor chord so the round resolves
+       * instead of just stopping. */
+      if (slot === 0) {
+        drum.kick(at); drum.crash(at);
+        [33, 45, 57, 60, 64].forEach(function (m) { voice({ type: 'triangle', f: hz(m), dur: 1.6, gain: 0.16, at: at, out: musicBus }); });
+      }
+      return;
+    }
+    var b = SONG[bar % SONG.length], level = intensity();
+    var phraseEnd = bar % 4 === 3;               // last bar of each four-bar phrase gets a fill
+
+    // drums
+    if (slot % 2 === 0) drum.kick(at);
+    if (slot === 2 || slot === 6) drum.snare(at);
+    if (phraseEnd && slot === 7) drum.snare(at, 0.7);          // fill: extra snare leading into the next phrase
+    if (slot === 0 && bar % 4 === 0 && bar > 0) drum.crash(at); // marks each new phrase
+    drum.hat(at, slot % 2 ? 0.11 : 0.05);                       // off-beat hats louder: the classic "and" lift
+    if (level >= 1 && slot === 7) drum.open(at);
+    if (level >= 2 && (slot === 2 || slot === 6)) noise(0.09, 0.2, 'bandpass', 1200, at + 0.012, musicBus);  // clap layered just behind the snare
+
+    // bass: sawtooth with a closing filter reads as a pluck
+    if (BASS_STEPS.indexOf(slot) >= 0 || (bar % 2 === 1 && slot === 7)) {
+      var m = b.bass + (slot === 7 ? 12 : 0);    // the pickup note jumps an octave
+      voice({ type: 'sawtooth', f: hz(m), dur: stepSec * 1.4, gain: 0.34, lp: 900, lp1: 160, at: at, out: musicBus });
+      voice({ type: 'sine', f: hz(m), dur: stepSec * 1.4, gain: 0.3, at: at, out: musicBus });
+    }
+
+    // pad: the chord, held for the bar, very quiet. It is the harmonic bed
+    // that makes each parry note sound "right" rather than random.
+    if (slot === 0) b.chord.forEach(function (n) {
+      voice({ type: 'triangle', f: hz(n), dur: stepSec * 8, gain: 0.055, attack: 0.08, lp: 1400, at: at, out: musicBus });
+    });
+
+    // arpeggio layers
+    if (level >= 1) voice({ type: 'square', f: hz(b.chord[ARP_ORDER[slot]] + 12), dur: stepSec * 0.8, gain: 0.035, lp: 2200, at: at, out: musicBus, echo: true });
+    if (level >= 2 && slot % 2 === 0) voice({ type: 'triangle', f: hz(b.chord[ARP_ORDER[(slot + 3) % 8]] + 24), dur: stepSec * 0.9, gain: 0.05, at: at, out: musicBus, echo: true });
+  }
+
+  /* The melody note an attack carries. Off-beat mode still uses the note of
+   * the slot the attack started from, so the tune is the same notes at
+   * wonky times: audibly "wrong", which is the comparison being made. */
+  function tuneNote(n) { return SONG[n.bar % SONG.length].tune[n.slot]; }
+
+  var sfx = {
+    /* The parry IS the lead instrument (see SONG). Square + triangle an
+     * octave up cuts through the backing without being harsh; perfect adds
+     * a high shimmer so the better result is audible, not just visible. */
+    parry: function (n, perfect) {
+      var f = hz(tuneNote(n));
+      voice({ type: 'square', f: f, dur: 0.26, gain: 0.16, lp: 3200, lp1: 900, echo: true });
+      voice({ type: 'triangle', f: f * 2, dur: 0.3, gain: 0.13, echo: true });
+      if (perfect) voice({ type: 'sine', f: f * 4, dur: 0.4, gain: 0.06, echo: true });
+      noise(0.02, 0.12, 'highpass', 5000);       // a little "clink" of the shield
+    },
+    miss: function () {
+      voice({ type: 'sawtooth', f: 120, f1: 45, dur: 0.25, gain: 0.32, lp: 600 });
+      /* Dip the backing to 35% and let it swell back over about a third of
+       * a second (see "duck" in the signal path). */
+      if (duck) { var t = ctx.currentTime; duck.gain.cancelScheduledValues(t); duck.gain.setValueAtTime(0.35, t); duck.gain.setTargetAtTime(1, t + 0.05, 0.12); }
+    },
+    whiff: function () { voice({ type: 'sine', f: 420, f1: 300, dur: 0.05, gain: 0.08 }); },
+    /* Call and response: as an attack launches, the enemy "sings" the note
+     * the player will have to answer, an octave lower and softer. Because
+     * warning time is measured in beats, the call lands on the grid too, so
+     * the ear gets "call ... answer" spaced exactly one warning-time apart
+     * and can learn the gap without watching the lane. */
+    call: function (n) {
+      if (!cfg.callNotes) return;
+      voice({ type: 'sine', f: hz(tuneNote(n) - 12), dur: 0.16, gain: 0.12, out: cfg.music ? musicBus : master, echo: false });
+      voice({ type: 'triangle', f: hz(tuneNote(n) - 12), dur: 0.1, gain: 0.05 });
+    }
+  };
+
+  /* ------------------------------------------------------------- round state */
+  var state = 'ready';        // 'ready' | 'playing' | 'results'
+  var readyNote = '';
+  var round = null;           // { cfg, chart, judge, perfStart, ctxStart, nextStep, nextLaunch }
+  var lastStats = null, lastCfg = null;
+  var fx = { popups: [], sparks: [], pressDots: [], shieldFlash: 0, hurt: 0, enemyFlash: 0 };
+
+  /* Lead-in between the press that starts a round and song time 0. Gives the
+   * audio scheduler a head start so the first click is never late. */
+  var LEAD_MS = 250;
+
+  function startRound() {
+    ensureAudio();
+    var begin = function () {
+      /* Freeze the settings that define the schedule. Sliders for judging
+       * windows stay live (cfg is read directly by the judge through the
+       * same object), but tempo and pattern must not change mid-round. */
+      var rcfg = Object.assign({}, cfg);
+      var chart = Core.buildChart(rcfg);
+      round = {
+        cfg: rcfg, chart: chart,
+        judge: Core.createRound(cfg, chart),
+        /* Two clocks, pinned together at this instant:
+         *   performance.now()  for input and drawing (high resolution,
+         *                      and what key events are stamped with)
+         *   ctx.currentTime    for scheduling sound
+         * Over a 30 second round they drift apart by well under a
+         * millisecond, so pinning once at the start is enough. */
+        perfStart: performance.now() + LEAD_MS,
+        ctxStart: ctx ? ctx.currentTime + LEAD_MS / 1000 : 0,
+        nextStep: 0, nextLaunch: 0
+      };
+      if (ctx) {
+        newMusicBus();
+        /* Echo repeats every dotted eighth (three quarters of a beat): the
+         * repeats land between the straight eighth notes and weave with
+         * them instead of doubling them. */
+        echo.delayTime.value = chart.beatMs * 0.75 / 1000;
+        duck.gain.cancelScheduledValues(ctx.currentTime); duck.gain.value = 1;
+      }
+      fx.popups = []; fx.sparks = []; fx.pressDots = [];
+      state = 'playing';
+    };
+    /* resume() is needed because a context created before a user gesture,
+     * or one the browser suspended in the background, starts paused. */
+    if (ctx && ctx.state !== 'running') ctx.resume().then(begin, begin); else begin();
+  }
+
+  function toReady(note) { state = 'ready'; readyNote = note || ''; round = null; if (ctx) killMusic(); }
+
+  /* Song time used for drawing and judging. Subtracting the sound delay fix
+   * shifts the whole visual game later, so what you see lines up with what
+   * you hear on slow speakers. */
+  function songNow(perfTime) { return perfTime - round.perfStart - cfg.audioOffsetMs; }
+
+  function finishRound() {
+    lastStats = round.judge.stats();
+    lastCfg = round.cfg;
+    state = 'results';
+    writeReport();
+  }
+
+  /* ------------------------------------------------------------------- input */
+  function ms(n) { return Math.round(Math.abs(n)) + ' ms'; }
+  function popup(text, sub) { fx.popups.push({ text: text, sub: sub || '', life: 1 }); }
+
+  function action(perfTime) {
+    if (state !== 'playing') { startRound(); return; }
+    var t = songNow(perfTime);
+    var r = round.judge.press(t);
+    if (r.type === 'locked') return;
+    if (r.type === 'whiff') {
+      sfx.whiff();
+      /* Only label a whiff when there was something to be early for;
+       * a stray press in an empty stretch needs no lecture. */
+      if (r.nearest !== null && r.nearest < 0 && -r.nearest < round.chart.beatMs) popup('TOO EARLY', ms(r.nearest) + ' before the beat');
+      return;
+    }
+    sfx.parry(round.judge.notes[r.index], r.type === 'perfect');
+    fx.shieldFlash = 1;
+    fx.pressDots.push({ offset: r.offset, grade: r.type });
+    if (fx.pressDots.length > 14) fx.pressDots.shift();
+    for (var i = 0; i < (r.type === 'perfect' ? 14 : 7); i++) {
+      var a = Math.random() * Math.PI * 2, v = 80 + Math.random() * 220;
+      fx.sparks.push({ x: HIT_X, y: LANE_Y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1 });
+    }
+    var side = Math.abs(r.offset) < 8 ? 'dead on' : ms(r.offset) + (r.offset < 0 ? ' early' : ' late');
+    popup(r.type === 'perfect' ? 'PERFECT' : 'GOOD', side);
+  }
+
+  /* Key and pointer events carry the time the OS saw the input, which is
+   * earlier and steadier than "when our handler happened to run". Use it
+   * when it is on the performance.now() timeline (all current browsers);
+   * fall back to now if it looks like an old epoch-style timestamp. */
+  function eventTime(e) {
+    var now = performance.now();
+    return (e.timeStamp > 0 && Math.abs(now - e.timeStamp) < 1000) ? e.timeStamp : now;
+  }
+  window.addEventListener('keydown', function (e) {
+    if (e.repeat) return;                       // holding the key must not auto-parry
+    var tag = (e.target && e.target.tagName) || '';
+    if (tag === 'TEXTAREA') return;
+    if (e.code === 'Space') { e.preventDefault(); action(eventTime(e)); }
+    else if (e.code === 'KeyR') { toReady(''); }
+    else if (e.code === 'KeyM') { setMuted(!muted); }
+  });
+  var canvas = document.getElementById('arena');
+  canvas.addEventListener('pointerdown', function (e) { e.preventDefault(); action(eventTime(e)); });
+  document.getElementById('restart').addEventListener('click', function (e) { toReady(''); e.currentTarget.blur(); });
+  var muteBtn = document.getElementById('mute');
+  function setMuted(m) { muted = m; applyVolume(); muteBtn.textContent = (m ? 'Unmute' : 'Mute') + ' (M)'; muteBtn.classList.toggle('on', m); }
+  muteBtn.addEventListener('click', function (e) { setMuted(!muted); e.currentTarget.blur(); });
+  document.getElementById('reset').addEventListener('click', function (e) {
+    Object.keys(DEFAULTS).forEach(function (k) { setCfg(k, DEFAULTS[k]); });
+    refreshPanel(); e.currentTarget.blur();
+  });
+  /* A hidden tab stops drawing but the clocks keep running, so coming back
+   * would mean a wall of missed attacks. Abandon the round instead. */
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden && state === 'playing') toReady('Paused while the tab was hidden. Press to start again.');
+  });
+
+  /* ------------------------------------------------------------------ report */
+  function writeReport() {
+    var lines = [];
+    if (lastStats && lastCfg) {
+      var s = lastStats;
+      lines.push('Last round: ' + Math.round(s.accuracy * 100) + '% | perfect ' + s.perfect + ', good ' + s.good + ', hit by ' + s.miss +
+        ' of ' + s.total + ' | empty presses ' + s.whiffs + ' | best streak ' + s.bestStreak +
+        ' | average ' + ms(s.meanOffset) + (s.meanOffset < 0 ? ' early' : ' late') + ', spread ' + ms(s.spread));
+      lines.push('Played with: ' + describe(lastCfg));
+    }
+    lines.push('Current settings: ' + describe(cfg));
+    document.getElementById('report').value = lines.join('\n');
+  }
+  function describe(c) {
+    return c.bpm + ' BPM, density ' + c.density + ', ' + (c.onBeat ? 'on the beat' : 'off the beat') + ', ' +
+      (c.music ? 'music on' : 'music off') + (c.callNotes ? '' : ', no call notes') + (c.layers ? '' : ', no streak layers') + ', perfect \u00B1' + c.perfectMs + ' ms, good \u00B1' + c.goodMs + ' ms, warning ' +
+      c.approachBeats + ' beats, empty-press lock ' + c.whiffCooldownMs + ' ms, sound delay fix ' + c.audioOffsetMs + ' ms';
+  }
+
+  /* ----------------------------------------------------------------- drawing
+   * The canvas is always 960 x 480 logical units; fitCanvas scales the
+   * backing store for sharp output on high-density screens. */
+  var g = canvas.getContext('2d');
+  var W = 960, H = 480;
+  var PLAYER_X = 140, HIT_X = 250, ENEMY_X = 830, LANE_Y = 250;
+  function fitCanvas() {
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  window.addEventListener('resize', fitCanvas);
+  fitCanvas();
+
+  var COL = { ink: '#e8e6df', dim: '#8a889b', lane: '#2a2c3e', perfect: '#ffd76a', good: '#7fd4ff', bad: '#ff6b6b', enemy: '#c06bff', player: '#6fe3a1' };
+
+  /* Where along the lane is song time `when`, seen at song time `t`?
+   * Linear on purpose: an attack covers equal distance in equal time, so the
+   * eye can extrapolate its arrival, and one beat is always the same width. */
+  function laneX(when, t, approachMs) { return HIT_X + (when - t) / approachMs * (ENEMY_X - HIT_X); }
+
+  function text(str, x, y, size, color, align, weight) {
+    g.font = (weight || 600) + ' ' + size + 'px system-ui, sans-serif';
+    g.fillStyle = color; g.textAlign = align || 'center'; g.textBaseline = 'middle';
+    g.fillText(str, x, y);
+  }
+
+  function draw(t, dt) {
+    g.clearRect(0, 0, W, H);
+    var bm = round ? round.chart.beatMs : Core.beatMs(cfg);
+    var approachMs = (round ? round.cfg.approachBeats : cfg.approachBeats) * bm;
+    /* Beat phase 0..1 since the last beat. When idle, free-run from the page
+     * clock so the ring still shows the tempo you are about to play. */
+    var beatPos = (round ? t : performance.now()) / bm;
+    var phase = beatPos - Math.floor(beatPos);
+    /* A sharp rise and quick fall reads as a pulse; a sine would look like
+     * breathing and hides where the beat actually is. */
+    /* With attacks off the beat AND the music off there is no beat left in
+     * the experience, so beat cues would be noise in the "pure visual
+     * timing" comparison. Hide them in that one combination. */
+    var rc = round ? round.cfg : cfg;
+    var beatCues = rc.onBeat || cfg.music;
+    var pulse = cfg.beatPulse && beatCues ? Math.pow(1 - phase, 3) : 0;
+
+    // lane
+    g.strokeStyle = COL.lane; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(HIT_X - 60, LANE_Y); g.lineTo(ENEMY_X, LANE_Y); g.stroke();
+
+    // scrolling beat lines: the muted player's metronome
+    if (cfg.beatGrid && beatCues && round) {
+      var first = Math.ceil(t / bm), last = Math.floor((t + approachMs) / bm);
+      for (var b = first; b <= last; b++) {
+        if (b * bm > round.chart.endT) break;
+        var x = laneX(b * bm, t, approachMs), bar = b % 4 === 0;
+        g.strokeStyle = bar ? '#4a4d6b' : '#33364b'; g.lineWidth = bar ? 3 : 1.5;
+        g.beginPath(); g.moveTo(x, LANE_Y - (bar ? 34 : 22)); g.lineTo(x, LANE_Y + (bar ? 34 : 22)); g.stroke();
+      }
+    }
+
+    // the ring attacks must reach
+    g.strokeStyle = COL.ink; g.lineWidth = 3 + pulse * 5;
+    /* The ring is the same size as an attack on purpose. Its first version
+     * was wider, and the first playtest averaged 39 ms early: players press
+     * when the attack's edge touches the ring, and a wide ring is touched
+     * well before the beat. Now the attack only fills the ring on the beat.
+     * The beat pulse thickens the line instead of growing the circle, for
+     * the same reason. The crosshair marks the exact centre. */
+    g.beginPath(); g.arc(HIT_X, LANE_Y, 19, 0, Math.PI * 2); g.stroke();
+    g.lineWidth = 2;
+    g.beginPath(); g.moveTo(HIT_X, LANE_Y - 40); g.lineTo(HIT_X, LANE_Y - 24); g.moveTo(HIT_X, LANE_Y + 24); g.lineTo(HIT_X, LANE_Y + 40); g.stroke();
+
+    drawEnemy(pulse);
+    drawPlayer();
+
+    // attacks
+    if (round) {
+      round.judge.notes.forEach(function (n) {
+        if (n.state === 'perfect' || n.state === 'good') return;      // parried: gone
+        var x = laneX(n.t, t, approachMs);
+        if (x > ENEMY_X + 5) return;                                   // not launched yet
+        /* Past the ring an un-parried attack keeps flying into the player so
+         * a miss reads as "it hit me", not "it vanished". */
+        if (x < PLAYER_X) return;
+        var offBeat = n.slot % 2 === 1;
+        g.save(); g.translate(x, LANE_Y); g.rotate(t / 180);
+        /* Off-beat attacks are squares, on-beat ones are four-point stars,
+         * so the difference is carried by shape as well as colour. */
+        g.fillStyle = n.state === 'miss' ? COL.bad : (offBeat ? '#ff9f5a' : COL.enemy);
+        g.strokeStyle = '#0c0d13'; g.lineWidth = 3;
+        g.beginPath();
+        if (offBeat) { g.rect(-11, -11, 22, 22); }
+        else { for (var k = 0; k < 8; k++) { var r = k % 2 ? 8 : 18, a = k * Math.PI / 4; g.lineTo(Math.cos(a) * r, Math.sin(a) * r); } g.closePath(); }
+        g.fill(); g.stroke();
+        g.restore();
+      });
+    }
+
+    // sparks
+    fx.sparks = fx.sparks.filter(function (s) { return (s.life -= dt * 2.4) > 0; });
+    fx.sparks.forEach(function (s) {
+      s.x += s.vx * dt; s.y += s.vy * dt;
+      g.globalAlpha = s.life; g.fillStyle = COL.perfect; g.fillRect(s.x - 2, s.y - 2, 4, 4);
+    });
+    g.globalAlpha = 1;
+
+    // result words above the ring
+    fx.popups = fx.popups.filter(function (p) { return (p.life -= dt * 1.5) > 0; });
+    fx.popups.slice(-2).forEach(function (p, i, arr) {
+      var newest = i === arr.length - 1;
+      g.globalAlpha = Math.min(1, p.life * 2) * (newest ? 1 : 0.35);
+      var y = LANE_Y - 80 - (1 - p.life) * 26 - (newest ? 0 : 34);
+      var c = p.text === 'PERFECT' ? COL.perfect : p.text === 'GOOD' ? COL.good : COL.bad;
+      text(p.text, HIT_X, y, 26, c, 'center', 800);
+      if (p.sub) text(p.sub, HIT_X, y + 24, 14, COL.ink, 'center', 500);
+    });
+    g.globalAlpha = 1;
+
+    drawHud(t, bm, phase, beatCues);
+    if (cfg.timingBar) drawTimingBar();
+    drawOverlay(t, bm);
+  }
+
+  /* Original placeholder characters made of plain shapes: a round green
+   * guard with a shield, and a purple crystal caster. No outside art. */
+  function drawPlayer() {
+    fx.shieldFlash = Math.max(0, fx.shieldFlash - 0.08);
+    fx.hurt = Math.max(0, fx.hurt - 0.05);
+    var x = PLAYER_X - fx.hurt * 10;
+    g.fillStyle = fx.hurt > 0.5 ? COL.bad : COL.player;
+    g.beginPath(); g.arc(x, LANE_Y, 30, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#0c0d13';
+    g.beginPath(); g.arc(x + 9, LANE_Y - 8, 4, 0, Math.PI * 2); g.fill();
+    // shield: an arc facing the lane, thicker and brighter for a moment after a parry
+    g.strokeStyle = fx.shieldFlash > 0 ? COL.perfect : COL.ink; g.lineWidth = 6 + fx.shieldFlash * 6;
+    g.beginPath(); g.arc(x + 14, LANE_Y, 38 + fx.shieldFlash * 6, -0.9, 0.9); g.stroke();
+  }
+  function drawEnemy(pulse) {
+    fx.enemyFlash = Math.max(0, fx.enemyFlash - 0.07);
+    var bob = pulse * 8;                          // the caster nods on the beat: one more visual tempo cue
+    g.save(); g.translate(ENEMY_X + 40, LANE_Y - bob);
+    g.fillStyle = fx.enemyFlash > 0 ? '#e6c2ff' : COL.enemy;
+    g.beginPath(); g.moveTo(0, -52); g.lineTo(34, 0); g.lineTo(0, 52); g.lineTo(-34, 0); g.closePath(); g.fill();
+    g.fillStyle = '#0c0d13';
+    g.beginPath(); g.arc(-10, -6, 5, 0, Math.PI * 2); g.fill();
+    g.restore();
+  }
+
+  function drawHud(t, bm, phase, beatCues) {
+    // four lamps, one per beat of the bar; the lit one is "now"
+    var beatInBar = round ? ((Math.floor(t / bm) % 4) + 4) % 4 : -1;
+    for (var i = 0; i < 4; i++) {
+      var on = i === beatInBar && cfg.beatPulse && beatCues;
+      g.fillStyle = on ? COL.ink : '#2a2c3e';
+      g.beginPath(); g.arc(W / 2 - 45 + i * 30, 30, on ? 9 - phase * 3 : 6, 0, Math.PI * 2); g.fill();
+    }
+    if (!round) return;
+    var s = round.judge.stats();
+    text('Perfect ' + s.perfect + '   Good ' + s.good + '   Hit by ' + s.miss, 24, 30, 15, COL.ink, 'left', 500);
+    text('Streak ' + s.streak, W - 24, 30, 15, COL.ink, 'right', 500);
+    // round progress
+    var p = Math.max(0, Math.min(1, t / round.chart.endT));
+    g.fillStyle = '#2a2c3e'; g.fillRect(24, 52, W - 48, 4);
+    g.fillStyle = '#6f82d8'; g.fillRect(24, 52, (W - 48) * p, 4);
+  }
+
+  /* Early / late strip. The centre line is the exact beat. The inner band is
+   * the perfect window and the outer band the good window, drawn to scale,
+   * so changing strictness visibly squeezes the target. Each dot is one of
+   * your recent parries. A cluster left or right of centre means you are
+   * consistently early or late, which is what the sound delay fix is for. */
+  function drawTimingBar() {
+    var cx = W / 2, y = H - 44, half = 300, range = 200;      // strip shows +/- 200 ms
+    var sx = function (msv) { return cx + Math.max(-1, Math.min(1, msv / range)) * half; };
+    text('early', cx - half - 10, y, 12, COL.dim, 'right', 500);
+    text('late', cx + half + 10, y, 12, COL.dim, 'left', 500);
+    g.fillStyle = '#1b1c28'; g.fillRect(cx - half, y - 10, half * 2, 20);
+    var good = Math.max(cfg.goodMs, cfg.perfectMs);
+    g.fillStyle = 'rgba(127,212,255,0.22)'; g.fillRect(sx(-good), y - 10, sx(good) - sx(-good), 20);
+    g.fillStyle = 'rgba(255,215,106,0.35)'; g.fillRect(sx(-cfg.perfectMs), y - 10, sx(cfg.perfectMs) - sx(-cfg.perfectMs), 20);
+    g.fillStyle = COL.ink; g.fillRect(cx - 1, y - 14, 2, 28);
+    fx.pressDots.forEach(function (d, i, arr) {
+      g.globalAlpha = 0.25 + 0.75 * (i + 1) / arr.length;      // older presses fade
+      g.fillStyle = d.grade === 'perfect' ? COL.perfect : COL.good;
+      g.beginPath(); g.arc(sx(d.offset), y, 5, 0, Math.PI * 2); g.fill();
+    });
+    g.globalAlpha = 1;
+    text('perfect \u00B1' + cfg.perfectMs + ' ms   good \u00B1' + good + ' ms', cx, y + 26, 12, COL.dim, 'center', 500);
+  }
+
+  function drawOverlay(t, bm) {
+    if (state === 'ready') {
+      text('Press Space or tap to start', W / 2, 120, 26, COL.ink, 'center', 700);
+      text(readyNote || 'Parry each attack as it fills the ring. Works with the sound off.', W / 2, 152, 15, COL.dim, 'center', 500);
+    } else if (state === 'playing' && t < Core.COUNT_IN_BEATS * bm) {
+      /* Visual count-in, so a muted player gets the same four beats of
+       * warning that a listening player hears as stick clicks. */
+      var n = t < 0 ? '' : String(Core.COUNT_IN_BEATS - Math.floor(t / bm));
+      text(n, W / 2, 120, 54, COL.ink, 'center', 800);
+    } else if (state === 'results' && lastStats) {
+      var s = lastStats;
+      g.fillStyle = 'rgba(12,13,19,0.82)'; g.fillRect(0, 70, W, 300);
+      text(Math.round(s.accuracy * 100) + '%', W / 2, 125, 52, COL.perfect, 'center', 800);
+      text('Perfect ' + s.perfect + '    Good ' + s.good + '    Hit by ' + s.miss + ' of ' + s.total, W / 2, 180, 20, COL.ink, 'center', 600);
+      text('Best streak ' + s.bestStreak + '    Empty presses ' + s.whiffs, W / 2, 212, 16, COL.ink, 'center', 500);
+      var hits = s.perfect + s.good;
+      if (hits) text('On average ' + ms(s.meanOffset) + (s.meanOffset < 0 ? ' early' : ' late') + ', spread ' + ms(s.spread), W / 2, 242, 16, COL.ink, 'center', 500);
+      text(describe(lastCfg).split(', perfect')[0], W / 2, 282, 14, COL.dim, 'center', 500);
+      text('Change something above, then press Space or tap to go again', W / 2, 330, 17, COL.ink, 'center', 600);
+    }
+  }
+
+  /* --------------------------------------------------------------- main loop */
+  var lastFrame = performance.now();
+  function frame(now) {
+    var dt = Math.min(0.05, (now - lastFrame) / 1000);   // cap so a stalled tab does not fling particles off screen
+    lastFrame = now;
+    var t = 0;
+    if (state === 'playing') {
+      t = songNow(now);
+      var rc = round.cfg, stepMs = round.chart.beatMs / 2;
+
+      /* Audio look-ahead scheduler. Each frame, queue every music step that
+       * starts within the next 200 ms on the audio clock. 200 ms comfortably
+       * covers a few dropped frames; more would make the music toggle and
+       * restart feel laggy because already-queued sound cannot be recalled. */
+      if (ctx && musicBus) {
+        /* Turning the music off mid-round also hushes notes already queued
+         * (held pad chords would otherwise ring on for a full bar). */
+        musicBus.gain.setTargetAtTime(cfg.music ? 1 : 0, ctx.currentTime, 0.02);
+      }
+      if (ctx) {
+        var audioSong = (ctx.currentTime - round.ctxStart) * 1000;
+        while (round.nextStep * stepMs < audioSong + 200 && round.nextStep * stepMs <= round.chart.endT) {
+          if (cfg.music && musicBus) scheduleStep(round.nextStep, round.ctxStart + round.nextStep * stepMs / 1000);
+          round.nextStep++;
+        }
+      }
+      /* Enemy flash (and a soft blip) at the moment each attack leaves. */
+      var approachMs = rc.approachBeats * round.chart.beatMs, notes = round.judge.notes;
+      while (round.nextLaunch < notes.length && notes[round.nextLaunch].t - approachMs <= t) {
+        fx.enemyFlash = 1; sfx.call(notes[round.nextLaunch]); round.nextLaunch++;
+      }
+
+      var missed = round.judge.update(t);
+      if (missed.length) { sfx.miss(); fx.hurt = 1; popup('HIT', 'no parry'); }
+      if (t >= round.chart.endT) finishRound();
+    }
+    /* On the results screen hold the picture at the end of the round, so the
+     * lane is empty behind the summary instead of snapping back to time 0. */
+    if (state === 'results' && round) t = round.chart.endT;
+    draw(t, dt);
+    requestAnimationFrame(frame);
+  }
+
+  buildPanel();
+  requestAnimationFrame(frame);
+
+  /* Test hook: lets the automated browser check read state without scraping
+   * pixels. Harmless in normal play. */
+  window.__rhythm = { get state() { return state; }, get round() { return round; }, get stats() { return lastStats; }, cfg: cfg };
+})();
+</script>
+</body>
+</html>
