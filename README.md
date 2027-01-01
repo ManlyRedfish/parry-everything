@@ -58,11 +58,29 @@ Version 0.1 includes Act I only. The world overview and gear concept art show th
 - `scripts/game.gd`: Screen flow, core combat, input, rendering and effects.
 - `scripts/levels.gd`: Encounter health, pattern sequences, prices and rewards.
 - `scripts/profile.gd`: Upgrade stats and save data.
+- `scripts/stats.gd`: Anonymous gameplay stats for the browser version.
 - `assets/`: Art, original sound effects and fonts.
 - `tests/smoke_test.gd`: Automated start-to-finish campaign, parry timing, upgrades and failure/reset checks.
 - `tests/save_test.gd`: Save roundtrip test. Use isolated user data as noted below.
 - `tests/visual_test.gd`: Captures rendered screens when run with a graphical display.
 - `licenses/`: Font license notices.
+
+## Anonymous stats
+
+The browser version tells the web page around it what happened in a fight, so the team can tune the difficulty. The game sends nothing to a server itself, and the editor and Windows versions skip this completely. Nothing personal is included.
+
+Each event is `{ prototype, version, name, level, t, data }`, where `level` is 1 to 5 and `t` is milliseconds into the fight.
+
+| Event | When | Extra data |
+|---|---|---|
+| `start` | A fight begins | hearts, shield and armor ranks, replay or not |
+| `parry` | A successful parry | `offset`, perfect or not, attack kind, pattern, combo |
+| `hit` | The frog loses a heart | `offset` of an early press, or `null` if there wasn't one; attack kind, pattern, hearts left |
+| `late` | A press up to 150 ms after an unanswered hit | `offset` |
+| `failed`, `cleared`, `won` | A fight ends (`won` is the Goblin King) | totals, enemy health left, phase |
+| `upgrade` | A shield or armor upgrade is bought | item and new rank |
+
+`offset` is the press time minus the impact time in milliseconds, so negative is early and positive is late. Raise `config/version` in `project.godot` for each release to keep the stats of different versions apart.
 
 ## Automated testing
 

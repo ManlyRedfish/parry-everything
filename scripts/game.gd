@@ -2,6 +2,7 @@ extends Node2D
 
 const Data = preload("res://scripts/levels.gd")
 const Profile = preload("res://scripts/profile.gd")
+const Stats = preload("res://scripts/stats.gd")
 const POND = preload("res://assets/pond.png")
 const THRONE = preload("res://assets/throne.png")
 const BRIDGE = preload("res://assets/bridge.png")
@@ -27,6 +28,10 @@ const PARRY_WINDOW = 0.185
 const PERFECT_WINDOW = 0.075
 const WHIFF_RECOVERY = 0.34
 const NORMAL_RECOVERY = 0.10
+# Stats only, never gameplay: a press this soon (in seconds) after an unanswered hit is
+# reported as "late". Kept under 0.155, because the fastest volley lands hits 0.34 apart
+# and a press after that could be a real parry of the next one (0.34 - PARRY_WINDOW).
+const STATS_LATE_LIMIT = 0.15
 
 var profile = Profile.new()
 var screen: String = "title"
@@ -46,6 +51,11 @@ var damage_done: int = 0
 var parry_time: float = -99.0
 var ready_at: float = 0.0
 var active_parry: bool = false
+# These two exist only for the anonymous stats and never affect the fight.
+# parry_time can't be reused, because it still holds the previous press when someone
+# parries one arrow and then doesn't press at all for the next.
+var stats_press: float = -99.0
+var stats_missed_at: float = -99.0
 var attack_queue: Array[Dictionary] = []
 var cycle_next: float = 0.0
 var pattern_index: int = 0
@@ -227,6 +237,7 @@ func buy(which: String) -> void:
 		profile.coins -= Data.ARMOR_COSTS[profile.armor]
 		profile.armor += 1
 	profile.save_profile()
+	Stats.report("upgrade",selected,0.0,{"item":which,"rank":profile.shield if which == "shield" else profile.armor})
 	sound("coin")
 	set_screen("shop")
 
@@ -245,6 +256,8 @@ func start_level(idx: int) -> void:
 	miss_count = 0
 	damage_done = 0
 	parry_time = -99.0
+	stats_press = -99.0
+	stats_missed_at = -99.0
 	ready_at = 0.0
 	active_parry = false
 	attack_queue.clear()
@@ -273,6 +286,7 @@ func start_level(idx: int) -> void:
 	base_gain = 0
 	was_replay = bool(profile.cleared[idx])
 	set_screen("combat")
+	Stats.report("start",idx,0.0,{"hearts":hp,"shield":profile.shield,"armor":profile.armor,"replay":was_replay})
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
@@ -296,8 +310,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 
 func attempt_parry() -> void:
+	# Checked before the line below, because a slightly late press is ignored by the
+	# game and would otherwise never show up in the stats.
+	if screen == "combat" and result_timer <= 0 and clock-stats_missed_at <= STATS_LATE_LIMIT:
+		Stats.report("late",current_level,clock,{"offset":roundi((clock-stats_missed_at)*1000.0)})
+		stats_missed_at = -99.0
 	if screen != "combat" or result_timer > 0 or clock < ready_at: return
 	parry_time = clock
+	stats_press = clock
 	ready_at = clock + WHIFF_RECOVERY
 	active_parry = true
 	sound("swing",1.15)
@@ -380,6 +400,8 @@ func resolve_attack(a: Dictionary) -> void:
 			feedback_set("PARRIED",GREEN)
 			sound("parry")
 		damage_done += dmg
+		# offset is press minus impact in milliseconds, so a negative number means early.
+		Stats.report("parry",current_level,clock,{"offset":roundi(-delta*1000.0),"perfect":perfect,"kind":a["kind"],"pattern":pattern_name,"combo":combo})
 		var color: Color = GOLD if perfect else GREEN
 		impact_fx = 0.36
 		flash = 0.12 if perfect else 0.04
@@ -420,6 +442,12 @@ func resolve_attack(a: Dictionary) -> void:
 		miss_count += 1
 		combo = 0
 		ready_at = clock+0.07
+		# offset is how early the press was, or null if there wasn't one. 0.65 is the
+		# same limit the "TOO EARLY!" message below uses.
+		var early: float = float(a["hit"])-stats_press
+		var pressed: bool = early < 0.65
+		if not pressed: stats_missed_at = float(a["hit"])
+		Stats.report("hit",current_level,clock,{"offset":roundi(-early*1000.0) if pressed else null,"kind":a["kind"],"pattern":pattern_name,"hearts":hp})
 		feedback_set("TOO EARLY!" if delta > PARRY_WINDOW and delta < 0.65 else "MISSED!",RED)
 		hurt_flash = 0.28
 		shake = 9
@@ -428,10 +456,17 @@ func resolve_attack(a: Dictionary) -> void:
 		if hp <= 0:
 			hp = 0
 			result_timer = 0.65
+			Stats.report("failed",current_level,clock,stats_summary())
 			attack_queue.clear()
 		elif finale:
 			attack_queue.clear()
 			cycle_next = clock+1.1
+	# Each press belongs to one attack only, so it can't be blamed for the next one too.
+	stats_press = -99.0
+
+# Totals for the end of a fight, for the anonymous stats.
+func stats_summary() -> Dictionary:
+	return {"perfect":perfect_count,"normal":normal_count,"hits":miss_count,"bestCombo":best_combo,"enemyHp":enemy_hp,"enemyMax":enemy_max,"phase":phase}
 
 func win() -> void:
 	if result_timer > 0: return
@@ -446,6 +481,7 @@ func win() -> void:
 	profile.unlocked = maxi(profile.unlocked,mini(4,current_level+1))
 	selected = mini(4,current_level+1)
 	profile.save_profile()
+	Stats.report("won" if current_level==4 else "cleared",current_level,clock,stats_summary())
 	sound("coin")
 	burst(Vector2(enemy_x,ground_y()-65),GOLD,40,1.45)
 
