@@ -28,7 +28,7 @@ A frog stands in a ring of hooded rats. They step in one after another, each fro
 
 | Switch | Options |
 | --- | --- |
-| Difficulty | **Normal** (default): wide window, a slower first crowd, smaller crowds. **Hard**: the first version, which a playtester called unforgiving. |
+| Difficulty | **Normal** (default): a 380 ms parry window, twice Hard's 190, a slower first crowd, smaller crowds. **Hard**: the first version, which a playtester called unforgiving. |
 | Pace | **Flow**: gaps shrink as flow builds (1350 to 620 ms on Normal, 1050 to 480 on Hard). **Read each one**: steady gaps, but some attackers stall mid-swing. |
 | Music | **Off** (default). **Synth and lute**: blows land on the beat at 120 BPM, layers join as flow builds, drums drop out while you hold, and the strike is the drop. |
 

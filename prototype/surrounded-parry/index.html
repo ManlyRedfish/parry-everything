@@ -78,7 +78,7 @@
 
   <h2>How it works</h2>
   <ul>
-    <li><b>Tap</b> Space, the mouse or the screen as a blow lands. The white circle closes on the spot and touches it at the right moment. A perfect parry drops the attacker; a looser one only pushes them back into the crowd.</li>
+    <li><b>Tap</b> Space, the mouse or the screen as a blow lands. The circle closes on the spot and turns thick and yellow as soon as a tap counts. Tapping just as it closes is a perfect parry, which drops the attacker; an earlier one only pushes them back into the crowd.</li>
     <li>Each parry adds <b>flow</b>. In the Flow pace, more flow brings attackers faster.</li>
     <li><b>Hold</b> with 3 flow or more to <b>strike</b>. It banks your points times your flow, drops half as many enemies as your flow, and calms the crowd down. You can keep holding straight out of a parry.</li>
     <li>A blow that lands while you are still holding hits you. Any hit costs a heart. On Normal it also takes half your flow and unbanked points; on Hard it takes them all.</li>
@@ -121,8 +121,8 @@
    */
   var DEFAULTS = {
     // ---- The parry (a tap) ----
-    parryActiveMs: 220,   // a press this long before a blow lands still parries it
-    lateGraceMs: 90,      // a press this long after it lands still counts; people press late
+    parryActiveMs: 280,   // a press this long before a blow lands still parries it
+    lateGraceMs: 100,     // a press this long after it lands still counts; people press late
     perfectMs: 85,        // a press this close before the blow is perfect and drops the attacker
     recoverMs: 90,        // wait after a parry. Short, so a fast stream stays playable
     whiffMs: 260,         // wait after an empty press. This gap is the whole anti-mash rule
@@ -1124,8 +1124,11 @@
       ctx.globalAlpha = i ? 0.45 : 1;
       oval(c.x, c.y, 7, 7, INK); oval(c.x, c.y, 4.5, 4.5, '#fff');
       var r = 7 + Math.max(0, k) * 44;
-      ctx.strokeStyle = INK; ctx.lineWidth = i ? 5 : 8; ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.stroke();
-      ctx.strokeStyle = '#fff'; ctx.lineWidth = i ? 2 : 4; ctx.stroke();
+      // Thick and yellow from the moment a tap counts. Without this the window
+      // is invisible, and players wait for the circle to close completely.
+      var open = !i && b.at - S.t <= cfg.parryActiveMs;
+      ctx.strokeStyle = INK; ctx.lineWidth = i ? 5 : open ? 13 : 8; ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = open ? '#ffe14a' : '#fff'; ctx.lineWidth = i ? 2 : open ? 8 : 4; ctx.stroke();
       ctx.globalAlpha = 1;
     });
   }

@@ -1,5 +1,5 @@
 diff --git a/prototype/surrounded-parry/README.md b/prototype/surrounded-parry/README.md
-index 8366297..5c4e72a 100644
+index 8366297..d1c15d7 100644
 --- a/prototype/surrounded-parry/README.md
 +++ b/prototype/surrounded-parry/README.md
 @@ -19,8 +19,8 @@ A frog stands in a ring of hooded rats. They step in one after another, each fro
@@ -18,7 +18,7 @@ index 8366297..5c4e72a 100644
  | Switch | Options |
  | --- | --- |
 -| Pace | **Flow**: gaps shrink from 1050 to 480 ms as flow builds. **Read each one**: steady 950 ms gaps, but some attackers stall mid-swing. |
-+| Difficulty | **Normal** (default): wide window, a slower first crowd, smaller crowds. **Hard**: the first version, which a playtester called unforgiving. |
++| Difficulty | **Normal** (default): a 380 ms parry window, twice Hard's 190, a slower first crowd, smaller crowds. **Hard**: the first version, which a playtester called unforgiving. |
 +| Pace | **Flow**: gaps shrink as flow builds (1350 to 620 ms on Normal, 1050 to 480 on Hard). **Read each one**: steady gaps, but some attackers stall mid-swing. |
  | Music | **Off** (default). **Synth and lute**: blows land on the beat at 120 BPM, layers join as flow builds, drums drop out while you hold, and the strike is the drop. |
  
@@ -33,7 +33,7 @@ index 8366297..5c4e72a 100644
  Not covered: whether it is fun, and how the music sounds. Nobody had listened to it when this was written.
  
 diff --git a/prototype/surrounded-parry/index.html b/prototype/surrounded-parry/index.html
-index d934c60..ded6318 100644
+index d934c60..c3ef441 100644
 --- a/prototype/surrounded-parry/index.html
 +++ b/prototype/surrounded-parry/index.html
 @@ -40,7 +40,7 @@
@@ -53,8 +53,12 @@ index d934c60..ded6318 100644
    <div class="bar" id="paceBar" role="group" aria-label="Pace"><span class="name">Pace</span></div>
    <div class="bar" id="musicBar" role="group" aria-label="Music"><span class="name">Music</span></div>
    <div class="bar">
-@@ -82,12 +83,13 @@
-     <li><b>Tap</b> Space, the mouse or the screen as a blow lands. The white circle closes on the spot and touches it at the right moment. A perfect parry drops the attacker; a looser one only pushes them back into the crowd.</li>
+@@ -79,15 +80,16 @@
+ 
+   <h2>How it works</h2>
+   <ul>
+-    <li><b>Tap</b> Space, the mouse or the screen as a blow lands. The white circle closes on the spot and touches it at the right moment. A perfect parry drops the attacker; a looser one only pushes them back into the crowd.</li>
++    <li><b>Tap</b> Space, the mouse or the screen as a blow lands. The circle closes on the spot and turns thick and yellow as soon as a tap counts. Tapping just as it closes is a perfect parry, which drops the attacker; an earlier one only pushes them back into the crowd.</li>
      <li>Each parry adds <b>flow</b>. In the Flow pace, more flow brings attackers faster.</li>
      <li><b>Hold</b> with 3 flow or more to <b>strike</b>. It banks your points times your flow, drops half as many enemies as your flow, and calms the crowd down. You can keep holding straight out of a parry.</li>
 -    <li>A blow that lands while you are still holding hits you. Any hit costs a heart, all your flow and every point you haven't banked.</li>
@@ -81,8 +85,8 @@ index d934c60..ded6318 100644
 -    parryActiveMs: 150,   // a press this long before a blow lands still parries it
 -    lateGraceMs: 40,      // a press this long after it lands still counts; people press late
 -    perfectMs: 60,        // a press this close before the blow is perfect and drops the attacker
-+    parryActiveMs: 220,   // a press this long before a blow lands still parries it
-+    lateGraceMs: 90,      // a press this long after it lands still counts; people press late
++    parryActiveMs: 280,   // a press this long before a blow lands still parries it
++    lateGraceMs: 100,     // a press this long after it lands still counts; people press late
 +    perfectMs: 85,        // a press this close before the blow is perfect and drops the attacker
      recoverMs: 90,        // wait after a parry. Short, so a fast stream stays playable
 -    whiffMs: 380,         // wait after an empty press. This gap is the whole anti-mash rule
@@ -344,7 +348,21 @@ index d934c60..ded6318 100644
            ', ' + d.score + ' points, ' + d.dropped + ' dropped, ' + d.perfect + ' of ' + d.parried + ' parries perfect, ' + d.strikes + ' strikes, ' + d.hits + ' hits, ' + d.whiffs + ' empty taps';
          $('log').insertBefore(li, $('log').firstChild);
          while ($('log').children.length > 6) $('log').removeChild($('log').lastChild);
-@@ -1215,6 +1267,7 @@
+@@ -1099,8 +1151,11 @@
+       ctx.globalAlpha = i ? 0.45 : 1;
+       oval(c.x, c.y, 7, 7, INK); oval(c.x, c.y, 4.5, 4.5, '#fff');
+       var r = 7 + Math.max(0, k) * 44;
+-      ctx.strokeStyle = INK; ctx.lineWidth = i ? 5 : 8; ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.stroke();
+-      ctx.strokeStyle = '#fff'; ctx.lineWidth = i ? 2 : 4; ctx.stroke();
++      // Thick and yellow from the moment a tap counts. Without this the window
++      // is invisible, and players wait for the circle to close completely.
++      var open = !i && b.at - S.t <= cfg.parryActiveMs;
++      ctx.strokeStyle = INK; ctx.lineWidth = i ? 5 : open ? 13 : 8; ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.stroke();
++      ctx.strokeStyle = open ? '#ffe14a' : '#fff'; ctx.lineWidth = i ? 2 : open ? 8 : 4; ctx.stroke();
+       ctx.globalAlpha = 1;
+     });
+   }
+@@ -1215,6 +1270,7 @@
      requestAnimationFrame(frame);
    }
  
