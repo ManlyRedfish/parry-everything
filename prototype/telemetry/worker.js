@@ -22,6 +22,12 @@ const controls = new Map([
   ['moon-parry', ['showTimingRing', 'shakeEnabled', 'muted', 'stage']],
   ['boss-parry', actControls],
   ['pond-act', actControls],
+  ['surrounded-parry', [
+    'parryActiveMs', 'lateGraceMs', 'perfectMs', 'recoverMs', 'whiffMs', 'whiffFlowLoss', 'flowMax',
+    'strikeMinFlow', 'chargeMs', 'strikeRestMs', 'ringSize', 'crowd1', 'crowd2', 'crowd3', 'playerHealth',
+    'hitShieldMs', 'gapCalmMs', 'gapFastMs', 'gapReadMs', 'hesitatePct', 'doubleGapMs', 'showCue',
+    'reduceShake', 'pace', 'music'
+  ]],
   ['swarm-parry', [
     'parryActiveMs', 'lateGraceMs', 'recoverMs', 'whiffMs', 'travelMs', 'swarmStart', 'growEveryWaves',
     'swarmMax', 'spreadMs', 'stragglerPct', 'gapMs', 'gapFloorMs', 'speedUpPct', 'patternUnitMs',
@@ -31,11 +37,12 @@ const controls = new Map([
 ]);
 const flags = new Set([
   'showTimingRing', 'showTimingBar', 'onBeat', 'music', 'callNotes', 'layers', 'beatGrid', 'beatPulse',
-  'timingBar', 'shakeEnabled', 'muted', 'showPatternName', 'whiffBreaksCombo', 'showWaveArcs', 'reduceShake'
+  'timingBar', 'shakeEnabled', 'muted', 'showPatternName', 'whiffBreaksCombo', 'showWaveArcs', 'reduceShake', 'showCue'
 ]);
 const difficulties = new Set(['Easy', 'Normal', 'Hard', 'Evil', 'Custom']);
 const bossEvents = new Set(['start', 'phase', 'parry', 'hit', 'failed', 'gear', 'won']);
 const pondEvents = new Set(['start', 'phase', 'parry', 'hit', 'failed', 'cleared', 'won']);
+const surroundedEvents = new Set(['start', 'phase', 'parry', 'whiff', 'hit', 'strike', 'gameOver', 'won']);
 const bossGear = new Set(['none', 'helmet', 'shield', 'gloves']);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const fields = ['sessionId', 'prototype', 'version', 'batch', 'playTimeMs', 'finished', 'events'];
@@ -76,12 +83,24 @@ function validEvent(event, keys, playTimeMs, prototype) {
         pondEvents.has(name) && integer(phase, 0, 3) && boss === (phase === 3) &&
         (name === 'parry' ? integer(offset, -5000, 5000) : offset === null);
     }
+    case 'surrounded': {
+      // flow describes parries and strikes. points is what a strike banked,
+      // what a hit lost, or the final score, so cashing in can be compared
+      // with riding the flow.
+      const [, time, name, crowd, flow, offset, points] = event;
+      return prototype === 'surrounded-parry' && event.length === 7 && integer(time, 0, playTimeMs) &&
+        surroundedEvents.has(name) && integer(crowd, 0, 3) &&
+        (name === 'parry' || name === 'strike' ? integer(flow, 0, 20) : flow === null) &&
+        (name === 'parry' ? integer(offset, -5000, 5000) : offset === null) &&
+        (['strike', 'hit', 'gameOver', 'won'].includes(name) ? integer(points, 0, 10_000_000) : points === null);
+    }
     case 'settings': {
       const settings = event[2];
       return event.length === 3 && integer(event[1], 0, playTimeMs) && exactKeys(settings, keys) &&
         keys.every(key => {
           if (key === 'rules') return settings[key] === 'ko' || settings[key] === 'health';
           if (key === 'pattern') return settings[key] === 'random' || settings[key] === 'pattern';
+          if (key === 'pace') return settings[key] === 'flow' || settings[key] === 'read';
           if (key === 'difficulty') return difficulties.has(settings[key]);
           if (flags.has(key)) return typeof settings[key] === 'boolean';
           if (key === 'stage') return integer(settings[key], 1, 4);

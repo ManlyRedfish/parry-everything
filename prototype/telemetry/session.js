@@ -161,6 +161,11 @@
       } else if (name === 'pond' && prototype === 'pond-act' && data.watch === false) {
         const offset = data.name === 'parry' ? data.data.offset : null;
         record(['pond', playTime(), data.name, data.phase, data.boss, offset]);
+      } else if (name === 'surrounded' && prototype === 'surrounded-parry' && data.watch === false) {
+        const d = data.data;
+        const flow = data.name === 'parry' || data.name === 'strike' ? d.flow : null;
+        const points = { strike: d.banked, hit: d.lost, gameOver: d.score, won: d.score }[data.name] ?? null;
+        record(['surrounded', playTime(), data.name, data.crowd, flow, data.name === 'parry' ? d.offsetMs : null, points]);
       } else if (name === 'won' || name === 'lost') {
         finish();
       }

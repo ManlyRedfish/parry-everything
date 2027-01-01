@@ -1,0 +1,1189 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parry Everything: surrounded parry prototype</title>
+<meta name="claude:search" content="A throwaway one-button browser action game prototype. A frog swordfighter in a straw hat stands on a sand circle, surrounded by hooded rats who step in one at a time from every side. Tap to parry, hold to spend built-up flow on a spinning strike that banks points. Switches change the pace and turn on synth and lute music, with sliders for every timing number. Flat red, sand and ink colours.">
+<!--
+  THROWAWAY PROTOTYPE. Not the game, and it decides nothing.
+
+  It tries one piece of playtest feedback from 2027-01-01: "what you have is a
+  reflex test, not a game", and the wish to feel surrounded, with attackers
+  coming from all directions while you parry every one of them.
+
+  Two ideas in here answer that:
+    - The crowd is always visible. One attacker steps in after another, each
+      from a different side, and the frog turns to face them by itself.
+    - One button, two uses. A tap parries and builds flow. A hold spends the
+      flow on a strike. Flow makes everything pay more AND come faster, so
+      there is always a choice to make, not only a reaction.
+
+  Everything is in one file so it can be opened from disk or hosted anywhere.
+  Layout: 1. style  2. the "core" script: rules, no browser APIs, tested by
+  test-timing.mjs  3. the last script: drawing, sound, input, settings.
+-->
+<style>
+  :root { color-scheme: light; --red: #b8322a; --deep: #8f211c; --sand: #f3d6a2; --ink: #24141d; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--red); color: #fff3dc; font: 16px/1.5 "Avenir Next", "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1060px; margin: 0 auto; padding: 14px 16px 40px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 16px; margin-bottom: 10px; }
+  h1 { font-size: 26px; line-height: 1.1; margin: 0; }
+  header p { margin: 0; }
+  canvas {
+    display: block; width: 100%; border-radius: 10px; cursor: pointer; background: var(--red);
+    /* A long press is part of the game, so the phone's own long-press menu,
+       text selection and scrolling all have to stay out of the way. */
+    touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  }
+  canvas.wide { aspect-ratio: 960 / 600; } canvas.tall { aspect-ratio: 640 / 790; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 0; }
+  .bar .name { width: 52px; font-weight: 600; }
+  button { font: inherit; color: #fff3dc; background: var(--deep); border: 2px solid transparent; border-radius: 8px; padding: 8px 14px; min-height: 44px; cursor: pointer; }
+  button:hover { background: #7a1915; }
+  button:focus-visible, input:focus-visible, summary:focus-visible, textarea:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  /* Selected = filled and ticked, so it does not rely on colour alone. */
+  button[aria-pressed="true"] { background: var(--sand); color: var(--ink); font-weight: 600; }
+  h2 { font-size: 19px; margin: 24px 0 4px; }
+  ul, ol { margin: 4px 0 0; padding-left: 22px; } li { margin: 4px 0; max-width: 75ch; }
+  details { margin-top: 20px; } summary { cursor: pointer; font-size: 19px; font-weight: 700; min-height: 44px; }
+  .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(290px, 100%), 1fr)); gap: 14px; margin: 10px 0; }
+  fieldset { border: 0; background: var(--deep); border-radius: 8px; padding: 6px 14px 14px; margin: 0; min-width: 0; }
+  legend { float: left; width: 100%; font-weight: 700; padding: 6px 0 0; }
+  .row { clear: both; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding-top: 8px; }
+  .row output { font-variant-numeric: tabular-nums; }
+  .row input[type=range] { grid-column: 1 / 3; width: 100%; accent-color: var(--sand); }
+  .row input[type=checkbox] { width: 22px; height: 22px; accent-color: var(--sand); }
+  .row .hint { grid-column: 1 / 3; font-size: 14px; }
+  textarea { width: 100%; height: 6em; background: var(--deep); color: #fff3dc; border: 0; border-radius: 8px; padding: 10px; font: 13px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Surrounded</h1>
+    <p>A throwaway Parry Everything prototype. <b>Tap</b> to parry, <b>hold</b> to strike.</p>
+    <p id="stats-notice" hidden>This prototype records anonymous gameplay stats</p>
+  </header>
+  <canvas id="game" class="wide" role="img" aria-label="Game arena. Press Space, click or tap to parry each attacker as the blow lands. Hold to strike."></canvas>
+
+  <div class="bar" id="paceBar" role="group" aria-label="Pace"><span class="name">Pace</span></div>
+  <div class="bar" id="musicBar" role="group" aria-label="Music"><span class="name">Music</span></div>
+  <div class="bar">
+    <button id="watch" type="button">Watch it play</button>
+    <button id="restart" type="button">Restart (R)</button>
+    <button id="mute" type="button">Mute (M)</button>
+  </div>
+
+  <h2>How it works</h2>
+  <ul>
+    <li><b>Tap</b> Space, the mouse or the screen as a blow lands. The white circle closes on the spot and touches it at the right moment. A perfect parry drops the attacker; a looser one only pushes them back into the crowd.</li>
+    <li>Each parry adds <b>flow</b>. In the Flow pace, more flow brings attackers faster.</li>
+    <li><b>Hold</b> with 3 flow or more to <b>strike</b>. It banks your points times your flow, drops half as many enemies as your flow, and calms the crowd down. You can keep holding straight out of a parry.</li>
+    <li>A blow that lands while you are still holding hits you. Any hit costs a heart, all your flow and every point you haven't banked.</li>
+  </ul>
+
+  <h2>Worth telling the team</h2>
+  <ul>
+    <li>Did you ever choose when to strike, or did you only react?</li>
+    <li>Which pace felt better: Flow, or Read each one?</li>
+    <li>Did it feel like being surrounded, and could you tell who was coming next?</li>
+  </ul>
+
+  <h2>Last fights</h2>
+  <ol id="log"></ol>
+
+  <details>
+    <summary>Tuning sliders</summary>
+    <p>Changes apply straight away, except crowd sizes and hearts, which wait for the next fight. 1000 ms is one second. Every number is a first guess.</p>
+    <div class="groups" id="groups"></div>
+    <div class="bar"><button id="reset" type="button">Reset to defaults</button></div>
+    <p>Found settings that feel good? Copy this text to share them:</p>
+    <textarea id="settings" readonly aria-label="Last result and current settings"></textarea>
+  </details>
+</main>
+
+<script id="core">
+/*
+ * Game rules only. This block must not touch window, document, canvas or
+ * audio: test-timing.mjs runs it under Node, and keeping rules apart from
+ * drawing makes them easy to carry into whichever engine the team picks.
+ */
+(function () {
+  'use strict';
+
+  /*
+   * Every number worth arguing about. ...Ms = milliseconds. All of them are
+   * first guesses, not team decisions.
+   */
+  var DEFAULTS = {
+    // ---- The parry (a tap) ----
+    parryActiveMs: 150,   // a press this long before a blow lands still parries it
+    lateGraceMs: 40,      // a press this long after it lands still counts; people press late
+    perfectMs: 60,        // a press this close before the blow is perfect and drops the attacker
+    recoverMs: 90,        // wait after a parry. Short, so a fast stream stays playable
+    whiffMs: 380,         // wait after an empty press. This gap is the whole anti-mash rule
+    whiffFlowLoss: 2,     // flow lost by an empty press
+
+    // ---- Flow and the strike (a hold) ----
+    // Flow is the answer we are testing to "this is a reflex test, not a
+    // game". Each parry adds one. More flow makes a strike pay more and drop
+    // more of the crowd, but also brings attackers faster, and one hit loses
+    // it all. So the player always has a decision: cash in, or ride it.
+    // A strike pays (points at risk x flow). Once flow is full, waiting
+    // longer pays no better per parry, so never striking is not the answer.
+    flowMax: 12,
+    strikeMinFlow: 3,     // below this, holding does nothing
+    chargeMs: 420,        // how long to hold. An attack landing meanwhile hits you
+    strikeRestMs: 700,    // quiet time after a strike before anyone steps out again
+
+    // ---- The crowd ----
+    ringSize: 10,         // how many stand around you at once
+    crowd1: 8, crowd2: 15, crowd3: 24,   // how many must fall in each crowd
+    playerHealth: 5,
+    hitShieldMs: 800,     // safe time after a hit, so one mistake costs one heart
+
+    // ---- Pace ----
+    gapCalmMs: 1050,      // time between blows at zero flow
+    gapFastMs: 480,       // time between blows at full flow
+    gapReadMs: 950,       // "Read each one" pace: never speeds up
+    hesitatePct: 40,      // "Read each one" pace: chance that an attacker stalls mid-swing
+    doubleGapMs: 340,     // daggers strike twice, this far apart
+
+    // ---- Display (read by the page, not by the rules) ----
+    showCue: true,
+    reduceShake: false
+  };
+
+  /*
+   * How long each kind of attacker is on its way in, from stepping out of
+   * the ring to the blow landing. Different shapes of approach are what the
+   * player reads; the landing moment is the only thing that is judged.
+   */
+  var KINDS = {
+    sword:    { warnMs: 1000 },
+    spear:    { warnMs: 1100 },   // stands off, then lunges at the last moment
+    daggers:  { warnMs: 1050 },   // two blows from the same attacker
+    hesitate: { warnMs: 1350 }    // raises the sword, waits, then swings
+  };
+
+  /*
+   * The gaps between blows follow short repeating phrases, in multiples of
+   * the current gap. The long gap that ends each phrase is deliberate: it is
+   * the safest moment to hold for a strike, and the player can see it coming
+   * because nobody is stepping out of the ring.
+   */
+  var PHRASES = [
+    [1, 1, 1, 1.8],
+    [1, 0.75, 1.6],
+    [1, 1, 0.75, 0.75, 1.9],
+    [0.75, 1, 0.75, 1.8]
+  ];
+
+  /* Seeded random numbers (mulberry32, public domain), so tests can repeat a run. */
+  function makeRng(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /** Smallest angle between two directions, 0..PI. */
+  function angleBetween(a, b) {
+    var d = Math.abs(a - b) % (Math.PI * 2);
+    return d > Math.PI ? Math.PI * 2 - d : d;
+  }
+
+  /**
+   * One fight: three crowds, then a win.
+   *
+   * The caller passes an absolute game clock in ms. Outcomes compare blow
+   * times with press times only, so 20 and 240 frames per second give the
+   * same result.
+   *
+   * @param {object} cfg   Settings (see DEFAULTS), read live.
+   * @param {object} opts  pace: 'flow' (speeds up with flow) | 'read' (steady,
+   *                       but attackers stall mid-swing).
+   *                       beatMs: if set, blows land on half beats of this
+   *                       length, for the music switch.
+   *                       seed, onEvent(name, data).
+   */
+  function createGame(cfg, opts) {
+    opts = opts || {};
+    var emit = opts.onEvent || function () {};
+    var pace = opts.pace === 'read' ? 'read' : 'flow';
+    var beatMs = opts.beatMs || 0;
+    var rng = makeRng(opts.seed == null ? Math.floor(Math.random() * 1e9) : opts.seed);
+    var nextId = 1;
+    var pending = null;        // the next attack, planned but not yet visible
+    var lastAt = 0;            // landing time of the latest planned blow
+    var lastAngle = 0;         // where the previous attacker came from
+    var phrase = PHRASES[0], phraseStep = 0;
+
+    var s = {
+      mode: 'ready',           // 'ready' | 'playing' | 'over' | 'won'
+      pace: pace, t: 0,
+      health: 0, maxHealth: 0,
+      flow: 0, bestFlow: 0,
+      risk: 0,                 // points earned since the last strike; lost on a hit, multiplied by flow on a strike
+      score: 0,                // points banked by striking
+      crowd: 0,                // 1..3
+      left: 0,                 // how many of this crowd still have to fall
+      reserve: 0,              // of those, how many are waiting outside the ring
+      ring: [],                // {id, angle, kind, mode, since, freeAt}
+      blows: [],               // visible attacks by landing time: {id, enemy, at, warnMs, kind, last}
+      press: null,             // {at, until, open, held, caught, empty}
+      lockedUntil: 0, shieldUntil: 0,
+      lastMissAt: null,        // landing time of the latest blow that hit, for press offsets
+      nextCrowdAt: Infinity,
+      parried: 0, perfect: 0, hits: 0, whiffs: 0, presses: 0, strikes: 0, dropped: 0, biggestStrike: 0
+    };
+
+    function crowdSize(n) { return Math.max(1, Math.round(cfg['crowd' + n])); }
+
+    function newEnemy(slot, delay) {
+      return { id: nextId++, slot: slot, angle: slot * Math.PI * 2 / cfg.ringSize + 0.16 + (rng() - 0.5) * 0.16,
+        mode: 'enter', since: s.t + delay, freeAt: s.t + delay + 600 };
+    }
+
+    function startCrowd(n) {
+      s.crowd = n; s.left = crowdSize(n); s.nextCrowdAt = Infinity;
+      if (n > 1) s.health = Math.min(s.maxHealth, s.health + 1);   // a small reward for surviving
+      var standing = Math.min(s.left, Math.round(cfg.ringSize));
+      s.reserve = s.left - standing;
+      s.ring = []; s.blows = [];
+      // A crowd smaller than the ring is spread evenly, so "surrounded"
+      // holds from the first second.
+      for (var i = 0; i < standing; i++) s.ring.push(newEnemy(Math.round(i * cfg.ringSize / standing), i * 40));
+      lastAt = s.t + 1000;
+      phrase = PHRASES[0]; phraseStep = 0;
+      plan();
+      emit('phase', { phase: n, size: s.left });
+    }
+
+    function pickKind() {
+      // One new kind per crowd, so each is met before it is mixed in.
+      if (pace === 'read' && rng() * 100 < cfg.hesitatePct) return 'hesitate';
+      var r = rng();
+      if (s.crowd >= 3 && r < 0.25) return 'daggers';
+      if (s.crowd >= 2 && r < 0.55) return 'spear';
+      return 'sword';
+    }
+
+    function gapNow() {
+      if (pace === 'read') return cfg.gapReadMs;
+      var k = Math.min(1, s.flow / cfg.flowMax);
+      return cfg.gapCalmMs + (cfg.gapFastMs - cfg.gapCalmMs) * k;
+    }
+
+    /** With music on, blows only land on half beats. Always rounds later, never earlier. */
+    function onBeat(t) { return beatMs ? Math.ceil(t / (beatMs / 2) - 1e-6) * (beatMs / 2) : t; }
+
+    /** Decides when the next blow lands and what kind it is, but not yet who throws it. */
+    function plan() {
+      if (phraseStep >= phrase.length) { phrase = PHRASES[Math.floor(rng() * PHRASES.length)]; phraseStep = 0; }
+      // Two blows are never closer than one button can answer.
+      var floor = cfg.lateGraceMs + cfg.recoverMs + 200;
+      var gap = Math.max(floor, gapNow() * phrase[phraseStep++]);
+      var kind = pickKind(), warn = KINDS[kind].warnMs;
+      pending = { kind: kind, warnMs: warn, at: onBeat(Math.max(lastAt + gap, s.t + warn)) };
+    }
+
+    /** The planned attacker steps out of the ring. */
+    function stepOut() {
+      var free = s.ring.filter(function (e) { return e.mode !== 'attack' && e.freeAt <= s.t; });
+      if (!free.length) {
+        // Everyone is busy or getting up. Wait a moment, and keep the full
+        // warning time so the late attacker is no harder to read.
+        pending.at = onBeat(pending.at + 100);
+        return;
+      }
+      // "Coming at you from all directions": prefer someone at least 70
+      // degrees round from the previous attacker.
+      var far = free.filter(function (e) { return angleBetween(e.angle, lastAngle) > 1.2; });
+      var pool = far.length ? far : free;
+      var e = pool[Math.floor(rng() * pool.length)];
+      e.mode = 'attack'; e.since = s.t; e.kind = pending.kind;
+      lastAngle = e.angle;
+      var two = pending.kind === 'daggers';
+      s.blows.push({ id: nextId++, enemy: e, at: pending.at, warnMs: pending.warnMs, kind: pending.kind, last: !two });
+      lastAt = pending.at;
+      if (two) {
+        lastAt = onBeat(pending.at + Math.max(cfg.doubleGapMs, cfg.lateGraceMs + cfg.recoverMs + 150));
+        s.blows.push({ id: nextId++, enemy: e, at: lastAt, warnMs: pending.warnMs, kind: 'daggers', last: true });
+      }
+      s.blows.sort(function (p, q) { return p.at - q.at; });
+      emit('stepOut', { id: e.id, angle: e.angle, kind: e.kind });
+      plan();
+    }
+
+    function sendBack(e, why) { e.mode = 'back'; e.why = why; e.since = s.t; e.freeAt = s.t + 650; }
+
+    /** One of the crowd falls for good. A reserve, if any, runs in to fill the gap. */
+    function drop(e, how) {
+      var i = s.ring.indexOf(e);
+      if (i < 0) return;
+      s.ring.splice(i, 1);
+      s.blows = s.blows.filter(function (b) { return b.enemy !== e; });
+      s.left--; s.dropped++;
+      emit('dropped', { enemy: e, how: how, left: s.left });
+      if (s.reserve > 0) { s.reserve--; s.ring.push(newEnemy(e.slot, 300)); }
+    }
+
+    function checkCrowd() {
+      if (s.left > 0) return;
+      s.blows = []; s.press = null;
+      if (s.crowd >= 3) {
+        s.score += s.risk; s.risk = 0;       // kept, but without the multiplier a strike gives
+        s.mode = 'won'; emit('won', summary());
+      } else {
+        // Flow and unbanked points carry over, so the decision does too.
+        s.nextCrowdAt = s.t + 1700;
+        emit('crowdCleared', { crowd: s.crowd });
+      }
+    }
+
+    function covered(b) {
+      var p = s.press;
+      return !!p && p.open && b.at >= p.at - cfg.lateGraceMs && b.at <= p.until;
+    }
+    /* A covered blow is parried as it lands; an uncovered one only hits once its grace is over. */
+    function decisionTime(b) { return covered(b) ? Math.max(b.at, s.press.at) : b.at + cfg.lateGraceMs; }
+
+    function resolve(b) {
+      s.blows.shift();
+      var e = b.enemy, p = s.press;
+      if (covered(b)) {
+        var early = b.at - p.at, perfect = early <= cfg.perfectMs;
+        p.open = false; p.caught = true;
+        s.lockedUntil = s.t + cfg.recoverMs;
+        s.flow = Math.min(cfg.flowMax, s.flow + 1);
+        if (s.flow > s.bestFlow) s.bestFlow = s.flow;
+        s.parried++; if (perfect) s.perfect++;
+        var points = perfect ? 20 : 10;
+        s.risk += points;
+        emit('parry', { angle: e.angle, offsetMs: Math.round(-early), perfect: perfect, flow: s.flow, points: points });
+        if (b.last) { if (perfect) drop(e, 'perfect'); else sendBack(e, 'parried'); }
+        checkCrowd();
+      } else if (s.t < s.shieldUntil) {
+        if (b.last) sendBack(e, 'absorbed');
+        emit('absorbed', { angle: e.angle });
+      } else {
+        var lost = s.risk;
+        s.hits++; s.health--; s.lastMissAt = b.at; s.flow = 0; s.risk = 0;
+        s.shieldUntil = s.t + cfg.hitShieldMs;
+        s.press = null;                      // a hit also breaks a charge
+        if (b.last) sendBack(e, 'hit');
+        emit('hit', { angle: e.angle, health: s.health, lost: lost, kind: b.kind });
+        if (s.health <= 0) { s.mode = 'over'; emit('gameOver', summary()); }
+      }
+    }
+
+    function whiff() {
+      s.press.empty = false;
+      s.whiffs++;
+      s.flow = Math.max(0, s.flow - cfg.whiffFlowLoss);
+      s.lockedUntil = s.t + cfg.whiffMs;
+      emit('whiff', { flow: s.flow });
+    }
+
+    /* The parry window ran out. Still holding with enough flow means a charge, not a miss. */
+    function closeWindow() {
+      s.press.open = false; s.press.empty = true;
+      if (!(s.press.held && s.flow >= cfg.strikeMinFlow)) whiff();
+    }
+
+    /** Hold completed: bank the points and knock down half as many as your flow. */
+    function strike() {
+      var n = Math.min(s.left, Math.floor(s.flow / 2)), banked = s.risk * s.flow;
+      // Whoever is closest to landing falls first, then the rest of the ring.
+      var busy = s.blows.map(function (b) { return b.enemy; });
+      var order = busy.concat(s.ring.filter(function (e) { return busy.indexOf(e) < 0; }))
+        .filter(function (e, i, all) { return all.indexOf(e) === i; });
+      s.strikes++; if (n > s.biggestStrike) s.biggestStrike = n;
+      s.score += banked;
+      emit('strike', { flow: s.flow, dropped: n, banked: banked });
+      s.press = null; s.risk = 0; s.flow = 0;
+      s.lockedUntil = s.t + 150;
+      order.slice(0, n).forEach(function (e) { drop(e, 'strike'); });
+      // Everyone else is thrown back, which is the breath the player bought.
+      s.blows.forEach(function (b) { if (b.enemy.mode === 'attack') sendBack(b.enemy, 'parried'); });
+      s.blows = [];
+      lastAt = s.t + cfg.strikeRestMs; phrase = PHRASES[0]; phraseStep = 0;
+      plan();
+      checkCrowd();
+    }
+
+    /**
+     * Moves the clock to `to`, handling everything due on the way in strict
+     * time order. That order, not the frame rate, decides every outcome.
+     */
+    function advance(to) {
+      while (s.mode === 'playing') {
+        var te = Infinity, what = null, p = s.press;
+        function due(t, fn) { if (t < te) { te = t; what = fn; } }
+        // Listed by priority for ties: a blow landing exactly as the window
+        // closes still counts as caught.
+        if (s.blows.length) due(decisionTime(s.blows[0]), function () { resolve(s.blows[0]); });
+        if (p && p.open) due(p.until, closeWindow);
+        if (p && !p.open && p.held && s.flow >= cfg.strikeMinFlow) due(p.at + cfg.chargeMs, strike);
+        if (s.nextCrowdAt < Infinity) due(s.nextCrowdAt, function () { startCrowd(s.crowd + 1); });
+        else due(pending.at - pending.warnMs, stepOut);
+        if (te > to) break;
+        if (te > s.t) s.t = te;
+        what();
+      }
+      if (s.mode === 'playing' && to > s.t) s.t = to;
+    }
+
+    /** Button down. `when` is the real moment of the press, not of the last frame. */
+    function press(when) {
+      advance(when);
+      if (s.mode !== 'playing') return false;
+      if (s.nextCrowdAt < Infinity) return false;      // nobody to parry between crowds
+      if ((s.press && (s.press.open || s.press.empty)) || when < s.lockedUntil) { emit('locked', {}); return false; }
+      s.presses++;
+      s.press = { at: when, until: when + cfg.parryActiveMs, open: true, held: true, caught: false, empty: false };
+      // How far this press was from the nearest blow, for statistics only:
+      // negative is early, null means nobody was attacking. A blow that just
+      // got through counts for 400 ms, since the press was meant for it.
+      var offset = s.blows.length ? when - s.blows[0].at : null;
+      var late = s.lastMissAt === null ? Infinity : when - s.lastMissAt;
+      if (late <= 400 && (offset === null || late < Math.abs(offset))) offset = late;
+      emit('press', { offsetMs: offset === null ? null : Math.round(offset) });
+      advance(when);
+      return true;
+    }
+
+    /** Button up. Letting go of an unfinished charge that caught nothing is an empty press. */
+    function release(when) {
+      advance(when);
+      if (s.mode !== 'playing' || !s.press) return;
+      s.press.held = false;
+      if (s.press.empty) whiff();
+    }
+
+    function start() {
+      s.mode = 'playing'; s.t = 0;
+      s.health = s.maxHealth = Math.max(1, Math.round(cfg.playerHealth));
+      emit('start', { pace: pace, onBeat: !!beatMs });
+      startCrowd(1);
+    }
+
+    function summary() {
+      return { pace: pace, onBeat: !!beatMs, won: s.mode === 'won', crowd: s.crowd, score: s.score, lostAtEnd: s.risk,
+        timeMs: Math.round(s.t), dropped: s.dropped, parried: s.parried, perfect: s.perfect, hits: s.hits,
+        whiffs: s.whiffs, presses: s.presses, strikes: s.strikes, biggestStrike: s.biggestStrike, bestFlow: s.bestFlow, health: s.health };
+    }
+
+    /** True while a hold is building toward a strike; the page draws it. */
+    function charge() {
+      var p = s.press;
+      if (s.mode !== 'playing' || !p || p.open || !p.held || s.flow < cfg.strikeMinFlow) return 0;
+      return Math.min(1, (s.t - p.at) / cfg.chargeMs);
+    }
+
+    return { state: s, start: start, advance: advance, press: press, release: release, summary: summary,
+      charge: charge, gapNow: gapNow, nextPlanned: function () { return pending ? pending.at : Infinity; } };
+  }
+
+  /**
+   * A player made of code, used by the "Watch" button and by the tests.
+   * @param {object} o  strikeAt: flow at which it starts looking for a strike.
+   *                    offset(): how far from the blow it presses, ms.
+   * Call step(t) instead of game.advance(t).
+   */
+  function createBot(game, cfg, o) {
+    var s = game.state, tried = {}, releaseAt = Infinity, want = {};
+    return { step: function (to) {
+      while (s.mode === 'playing') {
+        var b = null;
+        for (var i = 0; i < s.blows.length && !b; i++) if (!tried[s.blows[i].id]) b = s.blows[i];
+        var pressAt = Infinity;
+        if (b) {
+          if (want[b.id] === undefined) want[b.id] = b.at + o.offset();
+          pressAt = Math.max(want[b.id], s.t);
+        }
+        if (Math.min(pressAt, releaseAt) > to) break;
+        if (releaseAt <= pressAt) { var r = Math.max(releaseAt, s.t); releaseAt = Infinity; game.release(r); continue; }
+        tried[b.id] = true;
+        var after = s.blows[s.blows.indexOf(b) + 1];
+        var next = Math.min(after ? after.at : Infinity, game.nextPlanned());
+        // Hold only if the strike will finish before the next blow lands.
+        var hold = s.flow + 1 >= o.strikeAt && next > pressAt + cfg.chargeMs + 20;
+        game.press(pressAt);
+        releaseAt = pressAt + (hold ? cfg.chargeMs + 30 : 70);
+      }
+      game.advance(to);
+    } };
+  }
+
+  // globalThis so the same block works in a browser and under Node.
+  globalThis.SurroundedParry = { DEFAULTS: DEFAULTS, KINDS: KINDS, createGame: createGame, createBot: createBot, makeRng: makeRng, angleBetween: angleBetween };
+})();
+</script>
+
+<script src="../telemetry/session.js"></script>
+<script>
+/*
+ * Page layer: drawing, sound, input, settings and event reporting. Nothing
+ * here decides an outcome; it only shows what the core announced.
+ */
+(function () {
+  'use strict';
+  var Core = SurroundedParry, DEFAULTS = Core.DEFAULTS, KINDS = Core.KINDS;
+  var STORE_KEY = 'parry-everything.surrounded-parry.v1';
+  // 120 beats a minute. Blows land on half beats (250 ms) when music is on.
+  var BEAT_MS = 500;
+  var $ = function (id) { return document.getElementById(id); };
+  var calmMotion = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+
+  // ---- Settings ------------------------------------------------------------
+  var cfg = {}, choice = { pace: 'flow', music: 'off' }, lastResult = null;
+  function toDefaults() { Object.keys(DEFAULTS).forEach(function (k) { cfg[k] = DEFAULTS[k]; }); cfg.reduceShake = calmMotion; }
+  toDefaults();
+  // localStorage can be missing or throw (private windows, sandboxed frames).
+  try {
+    var saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+    Object.keys(DEFAULTS).forEach(function (k) { if (saved.cfg && typeof saved.cfg[k] === typeof DEFAULTS[k]) cfg[k] = saved.cfg[k]; });
+    if (saved.pace === 'read') choice.pace = 'read';
+    if (saved.music === 'on') choice.music = 'on';
+  } catch (e) { /* start from defaults */ }
+  function save() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify({ cfg: cfg, pace: choice.pace, music: choice.music })); } catch (e) { /* not remembered */ }
+    $('settings').value = JSON.stringify({ prototype: 'surrounded-parry', pace: choice.pace, music: choice.music, lastResult: lastResult, settings: cfg });
+  }
+
+  // [group, key, label, min, max, step, hint]
+  var CONTROLS = [
+    ['Parry', 'parryActiveMs', 'Parry window', 60, 300, 10, 'How early a tap still counts.'],
+    ['Parry', 'perfectMs', 'Perfect window', 20, 150, 5],
+    ['Parry', 'lateGraceMs', 'Late forgiveness', 0, 100, 10],
+    ['Parry', 'whiffMs', 'Wait after an empty tap', 0, 800, 20, 'Stops mashing from working.'],
+    ['Parry', 'whiffFlowLoss', 'Flow lost by an empty tap', 0, 12, 1],
+    ['Strike', 'chargeMs', 'Hold time', 200, 900, 20, 'Longer makes cashing in more dangerous.'],
+    ['Strike', 'strikeMinFlow', 'Flow needed', 1, 10, 1],
+    ['Strike', 'flowMax', 'Most flow you can hold', 4, 20, 1],
+    ['Strike', 'strikeRestMs', 'Quiet time after a strike', 0, 2000, 100],
+    ['Pace', 'gapCalmMs', 'Flow: time between blows, no flow', 600, 2000, 50],
+    ['Pace', 'gapFastMs', 'Flow: time between blows, full flow', 340, 1000, 20],
+    ['Pace', 'gapReadMs', 'Read each one: time between blows', 500, 2000, 50],
+    ['Pace', 'hesitatePct', 'Read each one: chance to stall mid-swing', 0, 100, 5],
+    ['Crowd', 'crowd1', 'First crowd', 2, 30, 1],
+    ['Crowd', 'crowd2', 'Second crowd', 2, 40, 1],
+    ['Crowd', 'crowd3', 'Third crowd', 2, 60, 1],
+    ['Crowd', 'playerHealth', 'Hearts', 1, 10, 1],
+    ['Display', 'showCue', 'Show the closing circle', 0, 0, 0, 'Turn it off to fight by watching bodies and swords.'],
+    ['Display', 'reduceShake', 'Less shake, flash and slow motion']
+  ];
+  function buildPanel() {
+    var box = $('groups'), sets = {}; box.textContent = '';
+    CONTROLS.forEach(function (c) {
+      var key = c[1];
+      if (!sets[c[0]]) {
+        sets[c[0]] = document.createElement('fieldset');
+        var lg = document.createElement('legend'); lg.textContent = c[0];
+        sets[c[0]].appendChild(lg); box.appendChild(sets[c[0]]);
+      }
+      var row = document.createElement('div'); row.className = 'row';
+      var label = document.createElement('label'); label.textContent = c[2]; label.htmlFor = 'c-' + key;
+      var input = document.createElement('input'); input.id = 'c-' + key;
+      row.appendChild(label);
+      if (typeof DEFAULTS[key] === 'boolean') {
+        input.type = 'checkbox'; input.checked = cfg[key];
+        input.addEventListener('change', function () { cfg[key] = input.checked; save(); input.blur(); });
+        row.appendChild(input);
+      } else {
+        var out = document.createElement('output');
+        var unit = /Ms$/.test(key) ? ' ms' : /Pct$/.test(key) ? '%' : '';
+        var show = function () { out.textContent = cfg[key] + unit; };
+        input.type = 'range'; input.min = c[3]; input.max = c[4]; input.step = c[5]; input.value = cfg[key];
+        input.addEventListener('input', function () { cfg[key] = Number(input.value); show(); save(); });
+        // Hand the keyboard back after a drag, or Space would go to the slider.
+        input.addEventListener('change', function () { input.blur(); });
+        show(); row.appendChild(out); row.appendChild(input);
+      }
+      if (c[6]) { var h = document.createElement('div'); h.className = 'hint'; h.textContent = c[6]; row.appendChild(h); }
+      sets[c[0]].appendChild(row);
+    });
+    save();
+  }
+
+  var switches = [];
+  function buildSwitch(barId, field, options) {
+    options.forEach(function (o) {
+      var b = document.createElement('button'); b.type = 'button';
+      b.addEventListener('click', function () { choice[field] = o[0]; save(); showChoice(); newGame(); b.blur(); });
+      $(barId).appendChild(b); switches.push({ el: b, field: field, value: o[0], label: o[1] });
+    });
+  }
+  function showChoice() {
+    switches.forEach(function (o) {
+      var on = choice[o.field] === o.value;
+      o.el.setAttribute('aria-pressed', on ? 'true' : 'false');
+      o.el.textContent = (on ? '\u2713 ' : '') + o.label;
+    });
+  }
+
+  // ---- Event reporting -----------------------------------------------------
+  /**
+   * The one place gameplay events leave the page, in the same shape as the
+   * other prototypes: a window event 'parry-prototype-event', and
+   * window.parryPrototypeTrack(detail) if someone defined it.
+   * Names: start, phase, press, parry, whiff, hit, strike, gameOver, won.
+   * `crowd` is 1 to 3.
+   * `watch: true` marks fights played by the Watch button, so they can be
+   * left out of any statistics. This file itself sends nothing anywhere.
+   */
+  var REPORTED = { start: 1, phase: 1, press: 1, parry: 1, whiff: 1, hit: 1, strike: 1, gameOver: 1, won: 1 };
+  function reportEvent(name, data) {
+    var detail = { prototype: 'surrounded-parry', name: name, pace: choice.pace, music: choice.music, watch: !!bot, crowd: S.crowd, t: Math.round(S.t), data: data || {} };
+    // A listener's mistake must never break the game loop.
+    try { window.dispatchEvent(new CustomEvent('parry-prototype-event', { detail: detail })); } catch (e) { /* ignore */ }
+    try { if (typeof window.parryPrototypeTrack === 'function') window.parryPrototypeTrack(detail); } catch (e) { /* ignore */ }
+  }
+
+  // One fight is one session. The pace and music are copied when it starts,
+  // because the switches change them just before the old fight is closed.
+  var fight = { pace: 'flow', music: false };
+  var telemetry = window.createParryTelemetry?.('surrounded-parry', '1.0.0', function () {
+    return Object.assign({}, cfg, fight);
+  });
+  if (telemetry) {
+    $('stats-notice').hidden = false;
+    window.addEventListener('parry-prototype-event', function (event) {
+      var d = event.detail;
+      // Watch fights never open a session.
+      if (d?.prototype !== 'surrounded-parry' || d.watch !== false) return;
+      try {
+        if (d.name === 'start') { fight = { pace: d.pace, music: d.music === 'on' }; telemetry.start(); }
+        else if (d.name === 'press') { telemetry.event('parryStart', { offset: d.data.offsetMs }); return; }
+        else if (d.name === 'parry') telemetry.event('parried', { offset: d.data.offsetMs });
+        else if (d.name === 'hit') telemetry.event('hit');
+        telemetry.event('surrounded', d);
+        if (d.name === 'won' || d.name === 'gameOver') telemetry.finish();
+      } catch (e) { /* A failed save cannot interrupt play. */ }
+    });
+  }
+
+  // ---- Sound ---------------------------------------------------------------
+  // All sound is synthesised here: no files, sources or licences to record.
+  var audio = null, master = null, muted = false, noiseBuf = null, lutes = {};
+  function ensureAudio() {
+    // Browsers allow sound only after a key or click, so not at page load.
+    if (audio) { if (audio.state === 'suspended') audio.resume(); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try {
+      audio = new AC(); master = audio.createGain(); master.gain.value = muted ? 0 : 0.8;
+      // A limiter, because a strike can set off a dozen sounds at once.
+      master.connect(audio.createDynamicsCompressor()).connect(audio.destination);
+      noiseBuf = audio.createBuffer(1, audio.sampleRate / 2, audio.sampleRate);
+      var d = noiseBuf.getChannelData(0); for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    } catch (e) { audio = null; }
+  }
+  /** One decaying tone sliding from f0 to f1 Hz. `at` is audio time; 0 means now. */
+  function tone(type, f0, f1, dur, gain, at, cutoff) {
+    if (!audio) return;
+    var t0 = at || audio.currentTime, o = audio.createOscillator(), g = audio.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, t0); o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t0 + dur);
+    g.gain.setValueAtTime(gain, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    if (cutoff) { var f = audio.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = cutoff; o.connect(f); f.connect(g); } else o.connect(g);
+    g.connect(master); o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  function noise(freq, dur, gain, at, type) {
+    if (!audio) return;
+    var t0 = at || audio.currentTime, n = audio.createBufferSource(), f = audio.createBiquadFilter(), g = audio.createGain();
+    n.buffer = noiseBuf; f.type = type || 'highpass'; f.frequency.value = freq;
+    g.gain.setValueAtTime(gain, t0); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    n.connect(f); f.connect(g); g.connect(master); n.start(t0); n.stop(t0 + dur);
+  }
+  /**
+   * A plucked string (Karplus-Strong: a burst of noise run round a short
+   * loop that softens it each pass). It is the cheapest sound that reads as
+   * a lute. Each pitch is computed once and kept.
+   */
+  function lute(freq, gain, at) {
+    if (!audio) return;
+    var key = Math.round(freq);
+    if (!lutes[key]) {
+      var sr = audio.sampleRate, n = Math.round(sr / freq), len = Math.floor(sr * 0.9);
+      var b = audio.createBuffer(1, len, sr), d = b.getChannelData(0);
+      for (var i = 0; i < len; i++) d[i] = i < n ? Math.random() * 2 - 1 : 0.497 * (d[i - n] + d[Math.max(0, i - n - 1)]);
+      for (i = 0; i < 400; i++) d[len - 1 - i] *= i / 400;     // no click at the end
+      lutes[key] = b;
+    }
+    var s = audio.createBufferSource(), g = audio.createGain();
+    s.buffer = lutes[key]; g.gain.value = gain; s.connect(g); g.connect(master); s.start(at || audio.currentTime);
+  }
+  function hz(midi) { return 440 * Math.pow(2, (midi - 69) / 12); }
+  // D minor pentatonic, climbing with flow: you can hear how much is at risk.
+  var CLIMB = [62, 65, 67, 69, 72, 74, 77, 79, 81, 84, 86, 89];
+  var sfx = {
+    parry: function (flow, perfect) {
+      var f = hz(CLIMB[Math.max(0, Math.min(CLIMB.length - 1, flow - 1))]);
+      noise(5000, 0.05, 0.25); lute(f, 0.5);
+      if (perfect) { tone('triangle', f * 2, f * 2, 0.25, 0.16); tone('sine', f * 5.4, f * 5.3, 0.18, 0.05); }
+    },
+    swing: function () { noise(1800, 0.07, 0.07, 0, 'bandpass'); },
+    whiff: function () { tone('sine', 260, 140, 0.14, 0.16); },
+    hit: function () { tone('sine', 150, 42, 0.3, 0.6); noise(500, 0.15, 0.3, 0, 'lowpass'); },
+    strike: function (n) { noise(900, 0.4, 0.45, 0, 'bandpass'); tone('sine', 120, 36, 0.5, 0.7); for (var i = 0; i < n; i++) lute(hz(CLIMB[i + 3]), 0.35, audio ? audio.currentTime + 0.04 + i * 0.05 : 0); },
+    horn: function () { tone('sawtooth', 147, 147, 0.5, 0.12, 0, 700); tone('sawtooth', 220, 220, 0.5, 0.1, 0, 700); },
+    end: function (won) { (won ? [62, 69, 74, 77, 81] : [65, 62, 57]).forEach(function (m, i) { lute(hz(m), 0.5, audio ? audio.currentTime + 0.3 + i * 0.15 : 0); }); }
+  };
+
+  /*
+   * The music: an original eight-beat-per-bar loop in D minor for lute and
+   * synth, written as numbers. It is built in layers by flow, so the song
+   * gets bigger as the danger does. Holding pulls the drums out, and a strike
+   * brings everything back at once: the strike IS the drop.
+   */
+  var ROOTS = [38, 34, 41, 36];                          // D, B flat, F, C: one per bar
+  var CHORDS = [[62, 65, 69, 74], [58, 62, 65, 70], [60, 65, 69, 72], [60, 64, 67, 72]];
+  var PLUCK = [0, null, 2, 1, 3, null, 2, null, 1, null, 3, 2, 0, null, 2, 1];
+  var LEAD = [86, null, null, 84, null, null, 81, null, 82, null, 81, null, 77, null, 79, null];
+  var musicStep = 0, dropUntil = 0;
+  function runMusic() {
+    if (!audio || choice.music !== 'on' || S.mode !== 'playing') return;
+    var stepMs = BEAT_MS / 4;
+    // Notes are placed from the game clock a little ahead of time. If the
+    // game pauses, the music pauses with it, so the two cannot drift apart.
+    while (musicStep * stepMs < clock + 110) {
+      var t = musicStep * stepMs;
+      if (t >= clock - 20) note(musicStep, audio.currentTime + Math.max(0, t - clock) / 1000, t);
+      musicStep++;
+    }
+  }
+  function note(step, at, t) {
+    var i = step % 16, bar = Math.floor(step / 16) % 4;
+    var level = t < dropUntil ? 12 : S.flow, charging = game.charge() > 0;
+    if (PLUCK[i] !== null) lute(hz(CHORDS[bar][PLUCK[i]]), 0.22, at);
+    if (i % 4 === 0 || (level >= 6 && i % 2 === 0)) tone('sawtooth', hz(ROOTS[bar] + (i % 4 === 2 ? 12 : 0)), hz(ROOTS[bar] + (i % 4 === 2 ? 12 : 0)), 0.2, 0.16, at, 500);
+    if (charging) return;
+    if (level >= 2 && i % 4 === 0) tone('sine', 130, 42, 0.16, 0.5, at);
+    if (level >= 4 && i % 4 === 2) noise(7000, 0.04, 0.1, at);
+    if (level >= 6 && i % 8 === 4) noise(1600, 0.14, 0.2, at);
+    if (level >= 9 && LEAD[i] !== null) tone('square', hz(LEAD[i] - 12), hz(LEAD[i] - 12), 0.16, 0.05, at, 2200);
+  }
+
+  // ---- State ---------------------------------------------------------------
+  var canvas = $('game'), ctx = canvas.getContext('2d');
+  // The world has two shapes: wide for computers, tall for upright phones,
+  // where a wide picture would shrink the enemies to specks.
+  var W, H, CX, CY, RX, RY, UNIT, tall;
+  function layout() {
+    tall = window.innerWidth < 620 && window.innerHeight > window.innerWidth;
+    if (tall) { W = 640; H = 790; CX = 320; CY = 470; RX = 262; RY = 235; UNIT = 1.1; }
+    else { W = 960; H = 600; CX = 480; CY = 348; RX = 385; RY = 200; UNIT = 1; }
+    canvas.className = tall ? 'tall' : 'wide';
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = W * dpr; canvas.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  var game, S = { t: 0, mode: 'ready', ring: [], blows: [] }, bot = null;
+  var clock = 0, lastFrame = performance.now(), rate = 1, slowUntil = 0;
+  var fx, pressed = false;
+  function resetFx() {
+    fx = { flash: 0, flashColor: '#fff', shake: 0, sparks: [], words: [], fallen: [], face: 0, slash: 0, perfect: false, spin: 0, hurt: 0, endedAt: 0, banner: '', bannerLife: 0 };
+  }
+  function word(text, x, y, color, size) { fx.words.push({ text: text, x: x, y: y, life: 1, color: color, size: size || 24 }); }
+  /** Screen position at a direction, k = 0 at the frog and 1 on the ring. */
+  function at(angle, k) { return { x: CX + Math.cos(angle) * RX * k, y: CY + Math.sin(angle) * RY * k }; }
+  /** Where swords meet: a fixed distance from the frog in every direction. */
+  function contact(angle) { return { x: CX + Math.cos(angle) * 62 * UNIT, y: CY - 24 + Math.sin(angle) * 44 * UNIT }; }
+
+  function onEvent(name, d) {
+    if (REPORTED[name]) {
+      reportEvent(name, d);
+    }
+    var c;
+    if (name === 'phase') { sfx.horn(); fx.banner = ['First crowd', 'Second crowd: spears', 'Third crowd: daggers strike twice'][d.phase - 1]; fx.bannerLife = 1; }
+    else if (name === 'press') sfx.swing();
+    else if (name === 'parry') {
+      sfx.parry(d.flow, d.perfect);
+      fx.face = d.angle; fx.slash = 1; fx.perfect = d.perfect;
+      c = contact(d.angle);
+      for (var i = 0; i < (d.perfect ? 14 : 6); i++) {
+        var a = d.angle + (Math.random() - 0.5) * 2, v = 120 + Math.random() * 320;
+        fx.sparks.push({ x: c.x, y: c.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 1 });
+      }
+      if (d.perfect) word('Perfect', c.x, c.y - 34, '#ffffff', 22);
+      if (!cfg.reduceShake) fx.shake = d.perfect ? 5 : 2;
+    }
+    else if (name === 'dropped') {
+      var p = pose(d.enemy);
+      fx.fallen.push({ x: p.x, y: p.y, angle: d.enemy.angle, life: 1, kind: d.enemy.kind });
+    }
+    else if (name === 'strike') {
+      sfx.strike(d.dropped); fx.spin = 1;
+      word('+' + d.banked, CX, CY - 105, '#ffffff', 40);
+      if (!cfg.reduceShake) {
+        fx.shake = 14; fx.flash = 0.5; fx.flashColor = '#fff3dc';
+        // A beat of slow motion sells the strike. Only without music, since
+        // the song could not slow down with it.
+        if (choice.music === 'off') slowUntil = performance.now() + 420;
+      }
+      dropUntil = S.t + BEAT_MS * 8;
+    }
+    else if (name === 'whiff') { sfx.whiff(); word('Nobody there', CX, CY - 95, '#fff3dc', 20); }
+    else if (name === 'hit') {
+      sfx.hit(); fx.hurt = 1;
+      fx.flash = cfg.reduceShake ? 0.15 : 0.45; fx.flashColor = '#24141d';
+      if (!cfg.reduceShake) fx.shake = 12;
+      word(d.lost ? 'Lost ' + d.lost : 'Hit', CX, CY - 95, '#ffffff', 28);
+    }
+    else if (name === 'crowdCleared') { fx.banner = 'Crowd cleared'; fx.bannerLife = 1; }
+    else if (name === 'gameOver' || name === 'won') {
+      sfx.end(name === 'won'); fx.endedAt = performance.now();
+      if (!bot) {
+        lastResult = d;
+        var li = document.createElement('li');
+        li.textContent = (d.pace === 'flow' ? 'Flow' : 'Read each one') + (d.onBeat ? ', music' : '') + ': ' + (d.won ? 'won' : 'fell in crowd ' + d.crowd) +
+          ', ' + d.score + ' points, ' + d.dropped + ' dropped, ' + d.perfect + ' of ' + d.parried + ' parries perfect, ' + d.strikes + ' strikes, ' + d.hits + ' hits, ' + d.whiffs + ' empty taps';
+        $('log').insertBefore(li, $('log').firstChild);
+        while ($('log').children.length > 6) $('log').removeChild($('log').lastChild);
+        save();
+      }
+    }
+  }
+
+  function newGame() {
+    telemetry?.finish();        // a restart, a switch or Watch closes the fight in progress
+    bot = null; pressed = false; clock = 0; musicStep = 0; dropUntil = 0; slowUntil = 0; rate = 1;
+    lastFrame = performance.now(); resetFx();
+    game = Core.createGame(cfg, { pace: choice.pace, beatMs: choice.music === 'on' ? BEAT_MS : 0, onEvent: onEvent });
+    S = game.state;
+    // The crowd is already waiting on the start screen. These are only for
+    // show: starting the fight replaces them.
+    for (var i = 0; i < 10; i++) S.ring.push({ id: i, angle: i * Math.PI / 5 + 0.16, mode: 'ring', since: 0, kind: ['sword', 'spear', 'daggers'][i % 3] });
+  }
+  /** The game clock at this instant, so a press is judged when it happened and not at the last frame. */
+  function gameNow() { return clock + Math.min(100, performance.now() - lastFrame) * rate; }
+
+  function down() {
+    ensureAudio();
+    if (pressed) return;
+    pressed = true;
+    if (bot) { newGame(); return; }              // any press takes over from Watch
+    if (S.mode === 'playing') { game.press(gameNow()); return; }
+    // A short guard, so the last panicked tap does not start the next fight.
+    if (S.mode !== 'ready') { if (performance.now() - fx.endedAt < 900) return; newGame(); pressed = true; }
+    lastFrame = performance.now(); game.start();
+  }
+  function up() {
+    if (!pressed) return;
+    pressed = false;
+    if (S.mode === 'playing' && !bot) game.release(gameNow());
+  }
+
+  // ---- Input ---------------------------------------------------------------
+  window.addEventListener('keydown', function (e) {
+    var tag = e.target && e.target.tagName;
+    if (tag === 'TEXTAREA' || tag === 'INPUT' || tag === 'SUMMARY') return;
+    // A button reached with Tab keeps its normal Space behaviour.
+    if (e.code === 'Space') { if (tag === 'BUTTON') return; e.preventDefault(); if (!e.repeat) down(); }
+    else if (e.code === 'KeyR' && !e.ctrlKey && !e.metaKey) newGame();
+    else if (e.code === 'KeyM') setMuted(!muted);
+  });
+  window.addEventListener('keyup', function (e) { if (e.code === 'Space') up(); });
+  // Losing focus mid-hold never sends a key-up, so treat it as letting go.
+  window.addEventListener('blur', up);
+  canvas.addEventListener('pointerdown', function (e) {
+    e.preventDefault();
+    if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* only matters for drags off the canvas */ }
+    down();
+  });
+  canvas.addEventListener('pointerup', up);
+  canvas.addEventListener('pointercancel', up);
+  canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+  function setMuted(m) { muted = m; if (master) master.gain.value = m ? 0 : 0.8; $('mute').textContent = m ? 'Unmute (M)' : 'Mute (M)'; }
+  $('restart').addEventListener('click', function () { newGame(); this.blur(); });
+  $('mute').addEventListener('click', function () { setMuted(!muted); this.blur(); });
+  $('reset').addEventListener('click', function () { toDefaults(); buildPanel(); this.blur(); });
+  $('watch').addEventListener('click', function () {
+    ensureAudio(); newGame();
+    // Good but not flawless, and it strikes at 7, so both uses of the button show up.
+    bot = Core.createBot(game, cfg, { strikeAt: 7, offset: function () { return -45 + (Math.random() + Math.random() - 1) * 70; } });
+    game.start(); this.blur(); canvas.scrollIntoView({ block: 'nearest' });
+  });
+
+  // ---- Drawing ---------------------------------------------------------------
+  var INK = '#24141d', SAND = '#f3d6a2', RED = '#b8322a', CREAM = '#fff3dc';
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function ease(v) { v = clamp01(v); return v * v * (3 - 2 * v); }
+  function mix(a, b, k) { return a + (b - a) * k; }
+  function oval(x, y, rx, ry, fill, rot) { ctx.beginPath(); ctx.ellipse(x, y, rx, ry, rot || 0, 0, Math.PI * 2); ctx.fillStyle = fill; ctx.fill(); }
+  function text(str, x, y, size, color, align, weight) {
+    ctx.font = (weight || 700) + ' ' + size + 'px "Avenir Next", "Segoe UI", system-ui, sans-serif';
+    ctx.textAlign = align || 'left'; ctx.textBaseline = 'alphabetic'; ctx.fillStyle = color; ctx.fillText(str, x, y);
+  }
+
+  /** The first blow this enemy has on the way, if any. */
+  function blowOf(e) { for (var i = 0; i < S.blows.length; i++) if (S.blows[i].enemy === e) return S.blows[i]; return null; }
+
+  /**
+   * Where an enemy stands and how its weapon is held, from the clock alone.
+   * arm: 0 = weapon at rest, 1 = raised, 2 = swung into the frog. It reaches
+   * 2 exactly as the blow lands: the swing itself has to be visible, because
+   * players could not read an attack whose weapon never moved.
+   */
+  function pose(e) {
+    var near = 0.3, k = 1, arm = 0, since = S.t - e.since, b;
+    if (e.mode === 'enter') k = mix(1.5, 1, ease(since / 600));
+    else if (e.mode === 'back') { k = mix(near, 1, ease(since / 600)); if (e.why === 'parried') arm = 1 - clamp01(since / 400); }
+    else if (e.mode === 'attack' && (b = blowOf(e))) {
+      var left = b.at - S.t, p = 1 - left / b.warnMs;
+      if (b.kind === 'daggers' && b.last && S.blows.every(function (o) { return o.enemy !== e || o === b; })) {
+        k = near; arm = 1 + ease(1 - left / 200);             // second stab, already close
+      } else if (b.kind === 'spear') {
+        k = mix(1, 0.72, ease(p / 0.45)); arm = ease(p / 0.45);
+        k = mix(k, 0.42, ease(1 - left / 190)); arm += ease(1 - left / 190);
+      } else if (b.kind === 'hesitate') {
+        k = mix(1, near, ease(p / 0.45)); arm = ease(p / 0.45) + ease(1 - left / 130);
+      } else { k = mix(1, near, ease(p / 0.85)); arm = ease(p / 0.6) + ease(1 - left / 170); }
+    }
+    var q = at(e.angle, k);
+    return { x: q.x, y: q.y, k: k, arm: arm };
+  }
+
+  /** A hooded rat: original placeholder shapes, mostly one dark silhouette. */
+  function drawRat(x, y, angle, kind, arm, hot, seed, lean) {
+    var dir = Math.cos(angle) > 0 ? -1 : 1, bob = Math.sin(S.t / 260 + seed * 2.1) * 1.5;
+    ctx.save(); ctx.translate(x, y); ctx.scale(UNIT, UNIT);
+    oval(0, 2, 22, 7, 'rgba(36,20,29,0.28)');
+    if (lean) ctx.rotate(lean);
+    ctx.save(); ctx.scale(dir, 1); ctx.translate(0, bob);
+    // Tail, cloak, hood, ears, snout. Faces right; scale flips it to the frog.
+    ctx.strokeStyle = '#8b4a4f'; ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-12, -4); ctx.quadraticCurveTo(-30, 2, -32, -16); ctx.stroke();
+    ctx.fillStyle = hot ? '#4b2036' : INK;
+    ctx.beginPath(); ctx.moveTo(-19, 0); ctx.quadraticCurveTo(-18, -36, -4, -48); ctx.quadraticCurveTo(14, -46, 19, 0); ctx.closePath(); ctx.fill();
+    oval(1, -46, 14, 13, ctx.fillStyle);
+    oval(-8, -58, 6, 7, ctx.fillStyle); oval(6, -59, 6, 7, ctx.fillStyle); oval(6, -58, 3, 4, '#8b4a4f');
+    ctx.fillStyle = '#8c7480'; ctx.beginPath(); ctx.moveTo(7, -50); ctx.lineTo(25, -41); ctx.lineTo(7, -37); ctx.closePath(); ctx.fill();
+    oval(25, -41, 2.5, 2.5, '#e58a86');
+    // Eyes light up once it is coming for you.
+    oval(8, -48, hot ? 3.6 : 2.3, hot ? 3.6 : 2.3, hot ? '#ffe14a' : '#d9b9a0');
+    ctx.fillStyle = RED; ctx.fillRect(-13, -25, 29, 5);
+    ctx.restore(); ctx.restore();
+    drawWeapon(x, y - 26 * UNIT, angle, kind, arm, hot);
+  }
+
+  /** The weapon points at the frog when the blow lands, from any side. */
+  function drawWeapon(x, y, angle, kind, arm, hot) {
+    var aim = Math.atan2(CY - 24 - y, CX - x), side = Math.cos(angle) > 0 ? 1 : -1;
+    ctx.save(); ctx.translate(x, y); ctx.scale(UNIT, UNIT);
+    if (kind === 'spear') {
+      ctx.rotate(arm > 0 ? aim : -Math.PI / 2);
+      ctx.translate(arm > 1 ? (arm - 1) * 24 : -arm * 20, 0);
+      ctx.fillStyle = '#6b3b2a'; ctx.fillRect(-28, -2, 78, 4);
+      ctx.beginPath(); ctx.moveTo(72, 0); ctx.lineTo(50, -7); ctx.lineTo(50, 7); ctx.closePath();
+    } else {
+      // Rest: low. Raised: cocked well back. Swung: pointing at the frog.
+      var a = arm <= 1 ? mix(aim + side * 0.9, aim + side * 2.3, arm) : mix(aim + side * 2.3, aim - side * 0.1, arm - 1);
+      ctx.rotate(a);
+      var len = kind === 'daggers' ? 30 : 48;
+      ctx.fillStyle = '#6b3b2a'; ctx.fillRect(4, -3, 12, 6);
+      ctx.beginPath(); ctx.moveTo(16, -4); ctx.lineTo(16 + len - 8, -4); ctx.lineTo(16 + len, 3); ctx.lineTo(16, 4); ctx.closePath();
+    }
+    ctx.fillStyle = hot ? '#ffffff' : '#b9a79b'; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.stroke();
+    ctx.restore();
+  }
+
+  function drawFrog() {
+    // Turn to whoever lands next. The player never steers: one button.
+    var b = S.blows[0];
+    if (b && fx.slash < 0.35) fx.face = b.enemy.angle;
+    var charge = game.charge(), spin = fx.spin, dir = Math.cos(fx.face) >= 0 ? 1 : -1;
+    var sword = fx.face + (fx.slash > 0 ? (fx.slash - 0.5) * 2.2 * dir : -0.5 * dir);
+    if (charge) sword = fx.face + Math.PI * 0.9 * dir;
+    if (spin > 0) { sword = fx.face + (1 - spin) * Math.PI * 4; dir = Math.cos(sword) >= 0 ? 1 : -1; }
+    if (S.mode === 'playing' && S.t < S.shieldUntil && Math.floor(S.t / 80) % 2) ctx.globalAlpha = 0.5;
+    ctx.save(); ctx.translate(CX, CY); ctx.scale(UNIT * 1.12, UNIT * 1.12);
+    oval(0, 3, 30, 9, 'rgba(36,20,29,0.3)');
+    // Blade behind the body when pointing up the screen, in front otherwise.
+    var behind = Math.sin(sword) < 0;
+    function blade() {
+      ctx.save(); ctx.translate(Math.cos(sword) * 15, -22 + Math.sin(sword) * 9); ctx.rotate(Math.atan2(Math.sin(sword) * 0.8, Math.cos(sword)));
+      ctx.fillStyle = INK; ctx.fillRect(-4, -3, 14, 6);
+      ctx.beginPath(); ctx.moveTo(10, -4); ctx.lineTo(50, -3); ctx.lineTo(58, 3); ctx.lineTo(10, 4); ctx.closePath();
+      ctx.fillStyle = '#fff'; ctx.fill(); ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.stroke(); ctx.restore();
+    }
+    if (behind) blade();
+    var skin = fx.hurt > 0.4 ? '#d98a4a' : '#3f9a52', dark = fx.hurt > 0.4 ? '#a85c2c' : '#27693a';
+    oval(-17, -3, 12, 7, dark); oval(17, -3, 12, 7, dark);
+    oval(0, -18, 23, 20, skin); oval(dir * 4, -13, 15, 13, '#e6edb4');
+    ctx.fillStyle = INK; ctx.fillRect(-22, -14, 44, 6);                        // belt
+    oval(dir * 3, -39, 22, 14, skin);
+    oval(dir * 3 - 10, -48, 8, 8, skin); oval(dir * 3 + 12, -48, 8, 8, skin);
+    oval(dir * 5 - 9, -47, 5, 5, '#fff'); oval(dir * 5 + 11, -47, 5, 5, '#fff');
+    oval(dir * 7 - 9, -46, 2.6, 3, INK); oval(dir * 7 + 11, -46, 2.6, 3, INK);
+    ctx.strokeStyle = dark; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(dir * 3 - 9, -34); ctx.quadraticCurveTo(dir * 3, -31, dir * 3 + 11, -34); ctx.stroke();
+    // Straw hat.
+    ctx.fillStyle = '#e0a93f'; ctx.strokeStyle = INK; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(-34 + dir * 2, -51); ctx.quadraticCurveTo(dir * 2, -60, 34 + dir * 2, -51); ctx.lineTo(dir * 2, -79); ctx.closePath(); ctx.fill(); ctx.stroke();
+    if (!behind) blade();
+    ctx.restore(); ctx.globalAlpha = 1;
+
+    if (fx.slash > 0) {      // parry arc on the side the blow came from
+      var c = contact(fx.face);
+      ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(fx.face); ctx.globalAlpha = fx.slash;
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = fx.perfect ? 11 : 5; ctx.beginPath(); ctx.arc(-30, 0, 42, -0.9, 0.9); ctx.stroke(); ctx.restore();
+    }
+    if (charge) {            // filling ring: the strike goes off when it closes
+      ctx.strokeStyle = 'rgba(36,20,29,0.35)'; ctx.lineWidth = 9; ctx.beginPath(); ctx.ellipse(CX, CY - 20, 78, 62, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = RED; ctx.beginPath(); ctx.ellipse(CX, CY - 20, 78, 62, 0, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * charge); ctx.stroke();
+    }
+    if (spin > 0) {          // the strike: a wave that runs out to the ring
+      ctx.globalAlpha = spin; ctx.strokeStyle = '#fff'; ctx.lineWidth = 6 + spin * 22;
+      ctx.beginPath(); ctx.ellipse(CX, CY - 10, mix(RX, 40, spin), mix(RY, 24, spin), 0, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1;
+    }
+  }
+
+  /*
+   * The closing circle. Its size always means the same amount of time (half
+   * a second from largest to closed) for every kind of attacker, and it
+   * never lies, even when the body stalls. Only the next two are shown, the
+   * second one faintly, so the eye knows who is first.
+   */
+  function drawCues() {
+    if (!cfg.showCue) return;
+    S.blows.slice(0, 2).forEach(function (b, i) {
+      var k = (b.at - S.t) / 500;
+      if (k > 1) return;
+      var c = contact(b.enemy.angle);
+      ctx.globalAlpha = i ? 0.45 : 1;
+      oval(c.x, c.y, 7, 7, INK); oval(c.x, c.y, 4.5, 4.5, '#fff');
+      var r = 7 + Math.max(0, k) * 44;
+      ctx.strokeStyle = INK; ctx.lineWidth = i ? 5 : 8; ctx.beginPath(); ctx.arc(c.x, c.y, r, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = i ? 2 : 4; ctx.stroke();
+      ctx.globalAlpha = 1;
+    });
+  }
+
+  function drawScene() {
+    ctx.fillStyle = RED; ctx.fillRect(-20, -20, W + 40, H + 40);
+    // Bamboo behind the ring: depth, and it frames the fight.
+    for (var i = 0; i < 13; i++) {
+      var x = (i + 0.5) * W / 13 + Math.sin(i * 7.3) * 16, w = 9 + (i * 5 % 7);
+      ctx.fillStyle = i % 2 ? '#a02923' : '#952520'; ctx.fillRect(x, -10, w, CY);
+      ctx.fillStyle = RED; for (var j = 0; j < 6; j++) ctx.fillRect(x - 1, (j * 83 + i * 37) % (CY + 30), w + 2, 3);
+    }
+    oval(CX, CY + 8, RX + 62, RY + 48, '#8f211c'); oval(CX, CY, RX + 58, RY + 44, SAND);
+    // Raked sand.
+    ctx.strokeStyle = '#e5c088'; ctx.lineWidth = 3;
+    [0.36, 0.6, 0.84, 1.06].forEach(function (k) { ctx.beginPath(); ctx.ellipse(CX, CY, RX * k, RY * k, 0, 0, Math.PI * 2); ctx.stroke(); });
+  }
+
+  function drawHud() {
+    var big = tall ? 1.35 : 1, i, x, y = 40 * big, m = 24;
+    // Hearts: filled, or an outline when lost.
+    for (i = 0; i < S.maxHealth; i++) {
+      x = m + 11 + i * 29 * big; ctx.beginPath();
+      ctx.moveTo(x, y + 2); ctx.bezierCurveTo(x - 20 * big, y - 12 * big, x - 9 * big, y - 27 * big, x, y - 14 * big);
+      ctx.bezierCurveTo(x + 9 * big, y - 27 * big, x + 20 * big, y - 12 * big, x, y + 2); ctx.closePath();
+      ctx.strokeStyle = CREAM; ctx.lineWidth = 2; ctx.stroke(); if (i < S.health) { ctx.fillStyle = CREAM; ctx.fill(); }
+    }
+    text('Crowd ' + S.crowd + ' of 3, ' + S.left + ' left', m, y + 26 * big, 17 * big, CREAM, 'left', 500);
+    text(String(S.score), W - m, y, 30 * big, CREAM, 'right');
+    text('banked', W - m, y + 24 * big, 17 * big, CREAM, 'right', 500);
+    // Flow: one block per point, with what a strike would pay right now.
+    var n = cfg.flowMax, bw = (tall ? 400 : 330) / n, left = CX - n * bw / 2, top = tall ? 112 : 22, ready = S.flow >= cfg.strikeMinFlow;
+    for (i = 0; i < n; i++) {
+      ctx.fillStyle = i < S.flow ? (ready ? '#ffe14a' : CREAM) : 'rgba(36,20,29,0.45)';
+      ctx.fillRect(left + i * bw + 2, top, bw - 4, 16 * big);
+    }
+    text(ready ? 'Hold to strike: ' + S.risk + ' \u00d7 ' + S.flow + ' = ' + S.risk * S.flow : S.risk ? 'At risk: ' + S.risk : 'Flow', CX, top + 38 * big, 18 * big, ready ? '#ffe14a' : CREAM, 'center');
+  }
+
+  function drawOverlay() {
+    if (S.mode === 'playing') {
+      if (bot) text('Watching. Tap to take over', CX, H - 18, tall ? 24 : 18, tall ? CREAM : INK, 'center', 600);
+      if (fx.bannerLife > 0) { ctx.globalAlpha = Math.min(1, fx.bannerLife * 2); text(fx.banner, CX, CY + 84 * UNIT, tall ? 30 : 28, INK, 'center'); ctx.globalAlpha = 1; }
+      return;
+    }
+    var k = tall ? 1.2 : 1, y = CY + 76;      // below the frog, so the picture shows first
+    ctx.fillStyle = 'rgba(36,20,29,0.88)'; ctx.fillRect(-20, y - 70 * k, W + 40, 232 * k);
+    if (S.mode === 'ready') {
+      text('They come one at a time', CX, y, 40 * k, '#fff', 'center');
+      text('Tap as each blow lands to parry and build flow.', CX, y + 42 * k, 21 * k, CREAM, 'center', 500);
+      text('Hold to spend your flow on a strike.', CX, y + 72 * k, 21 * k, CREAM, 'center', 500);
+      text('Space, click or tap to start', CX, y + 124 * k, 23 * k, '#ffe14a', 'center');
+    } else {
+      var d = game.summary();
+      text(d.won ? 'Last one standing' : 'They got you', CX, y, 40 * k, '#fff', 'center');
+      text(d.score + ' points, ' + d.dropped + ' dropped' + (d.won ? '' : ', crowd ' + d.crowd + ' of 3'), CX, y + 42 * k, 21 * k, CREAM, 'center', 500);
+      text(d.perfect + ' of ' + d.parried + ' parries perfect, biggest strike ' + d.biggestStrike, CX, y + 72 * k, 21 * k, CREAM, 'center', 500);
+      text('Tap to fight again', CX, y + 124 * k, 23 * k, '#ffe14a', 'center');
+    }
+  }
+
+  function render(dt) {
+    ctx.save();
+    if (fx.shake > 0.3) ctx.translate((Math.random() - 0.5) * fx.shake, (Math.random() - 0.5) * fx.shake);
+    drawScene();
+    // Painted back to front, frog included, so near figures overlap far ones.
+    var list = S.ring.map(function (e) { var p = pose(e); return { y: p.y, draw: function () {
+      var b = blowOf(e);
+      if (b && b.kind === 'daggers' || e.mode !== 'attack' && e.kind === 'daggers') drawWeapon(p.x, p.y - 20 * UNIT, e.angle, 'daggers', Math.max(0, p.arm - 0.3), !!b);
+      drawRat(p.x, p.y, e.angle, e.kind || 'sword', p.arm, !!b, e.id, e.mode === 'back' && e.why === 'parried' ? (Math.cos(e.angle) > 0 ? 1 : -1) * 0.5 * (1 - clamp01((S.t - e.since) / 450)) : 0);
+    } }; });
+    list.push({ y: CY, draw: drawFrog });
+    fx.fallen.forEach(function (f) { list.push({ y: f.y, draw: function () {
+      // Knocked up and out over the ring, spinning.
+      var out = 1 - f.life, x = f.x + Math.cos(f.angle) * out * 260, y = f.y + Math.sin(f.angle) * out * 90 - Math.sin(out * Math.PI) * 90;
+      ctx.globalAlpha = Math.min(1, f.life * 2); drawRat(x, y, f.angle, f.kind || 'sword', 0, false, 0, (Math.cos(f.angle) > 0 ? 1 : -1) * out * 5); ctx.globalAlpha = 1;
+    } }); });
+    list.sort(function (a, b) { return a.y - b.y; }).forEach(function (o) { o.draw(); });
+    drawCues();
+    fx.sparks.forEach(function (p) { ctx.globalAlpha = p.life; oval(p.x, p.y, 4, 4, '#fff'); }); ctx.globalAlpha = 1;
+    fx.words.forEach(function (w) {
+      ctx.globalAlpha = Math.min(1, w.life * 2); ctx.lineJoin = 'round'; ctx.strokeStyle = INK; ctx.lineWidth = 6;
+      ctx.font = '700 ' + w.size + 'px "Avenir Next", "Segoe UI", system-ui, sans-serif'; ctx.textAlign = 'center';
+      ctx.strokeText(w.text, w.x, w.y - (1 - w.life) * 30); ctx.fillStyle = w.color; ctx.fillText(w.text, w.x, w.y - (1 - w.life) * 30); ctx.globalAlpha = 1;
+    });
+    ctx.restore();
+    if (fx.flash > 0.01) { ctx.globalAlpha = fx.flash; ctx.fillStyle = fx.flashColor; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
+    if (S.mode !== 'ready') drawHud();
+    drawOverlay();
+
+    // Effects fade in real time and never feed back into the rules.
+    fx.slash = Math.max(0, fx.slash - dt / 220); fx.spin = Math.max(0, fx.spin - dt / 520); fx.hurt = Math.max(0, fx.hurt - dt / 500);
+    fx.flash = Math.max(0, fx.flash - dt / 400); fx.shake *= Math.pow(0.9, dt / 16); fx.bannerLife = Math.max(0, fx.bannerLife - dt / 2200);
+    fx.sparks = fx.sparks.filter(function (p) { p.x += p.vx * dt / 1000; p.y += p.vy * dt / 1000; return (p.life -= dt / 350) > 0; });
+    fx.words = fx.words.filter(function (w) { return (w.life -= dt / 900) > 0; });
+    fx.fallen = fx.fallen.filter(function (f) { return (f.life -= dt / 750) > 0; });
+  }
+
+  function frame() {
+    var now = performance.now();
+    // At most 100 ms per frame, so a hidden tab pauses the fight.
+    var dt = Math.min(100, Math.max(0, now - lastFrame));
+    if (S.mode === 'playing') {
+      // The core may already be ahead of this frame if a press came in late.
+      clock = Math.max(clock + dt * rate, S.t);
+      if (bot) bot.step(clock); else game.advance(clock);
+      runMusic();
+    }
+    lastFrame = now; rate = now < slowUntil ? 0.3 : 1;
+    render(dt);
+    requestAnimationFrame(frame);
+  }
+
+  buildSwitch('paceBar', 'pace', [['flow', 'Flow: faster as you build up'], ['read', 'Read each one: steady, with stalled swings']]);
+  buildSwitch('musicBar', 'music', [['off', 'Off'], ['on', 'Synth and lute, blows on the beat']]);
+  showChoice(); buildPanel(); layout(); newGame();
+  window.addEventListener('resize', layout);
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

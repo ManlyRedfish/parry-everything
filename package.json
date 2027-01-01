@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "node prototype/telemetry/stage-assets.mjs && cf dev",
     "build": "node prototype/telemetry/stage-assets.mjs && cf build",
-    "test": "node prototype/sword-parry/test-timing.mjs && node prototype/sword-parry/test-timing.mjs prototype/frog-fireball/index.html && node prototype/rhythm-parry/test-timing.mjs && node prototype/moon-parry/test-timing.mjs prototype/moon-parry/index.html && node prototype/swarm-parry/test-timing.mjs && node prototype/boss-parry/test-timing.mjs && node prototype/pond-act/test-timing.mjs && node --test prototype/telemetry/test-telemetry.mjs"
+    "test": "node prototype/sword-parry/test-timing.mjs && node prototype/sword-parry/test-timing.mjs prototype/frog-fireball/index.html && node prototype/rhythm-parry/test-timing.mjs && node prototype/moon-parry/test-timing.mjs prototype/moon-parry/index.html && node prototype/swarm-parry/test-timing.mjs && node prototype/boss-parry/test-timing.mjs && node prototype/pond-act/test-timing.mjs && node prototype/surrounded-parry/test-timing.mjs && node --test prototype/telemetry/test-telemetry.mjs"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "2.2.3",

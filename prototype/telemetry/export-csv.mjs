@@ -3,7 +3,7 @@ import { fileURLToPath } from 'node:url';
 
 const columns = [
   'session_id', 'prototype', 'version', 'play_time_ms', 'run_ended', 'missing_batches',
-  'difficulty_started', 'hits_taken', 'successful_parries', 'missed_parries', 'parry_attempts', 'slider_settings', 'rules', 'pattern_mode', 'boss_events', 'pond_events'
+  'difficulty_started', 'hits_taken', 'successful_parries', 'missed_parries', 'parry_attempts', 'slider_settings', 'rules', 'pattern_mode', 'boss_events', 'pond_events', 'surrounded_events'
 ];
 
 function csvLine(values) {
@@ -29,6 +29,7 @@ export function sessionsCsv(rows) {
     const settings = [];
     const bossEvents = [];
     const pondEvents = [];
+    const surroundedEvents = [];
     let hits = 0;
     let successes = 0;
     for (const batch of batches) {
@@ -60,6 +61,9 @@ export function sessionsCsv(rows) {
         } else if (type === 'pond') {
           const [, , , phase, boss, offsetMs] = entry;
           pondEvents.push({ playTimeMs: number, name: value, phase, boss, offsetMs });
+        } else if (type === 'surrounded') {
+          const [, , , crowd, flow, offsetMs, points] = entry;
+          surroundedEvents.push({ playTimeMs: number, name: value, crowd, flow, offsetMs, points });
         } else if (type === 'settings') {
           settings.push({ playTimeMs: number, values: value });
         }
@@ -74,7 +78,8 @@ export function sessionsCsv(rows) {
       JSON.stringify(ordered), JSON.stringify(settings),
       swarm ? (settings[0]?.values.rules ?? '') : '', swarm ? (settings[0]?.values.pattern ?? '') : '',
       first.prototype === 'boss-parry' ? JSON.stringify(bossEvents) : '',
-      first.prototype === 'pond-act' ? JSON.stringify(pondEvents) : ''
+      first.prototype === 'pond-act' ? JSON.stringify(pondEvents) : '',
+      first.prototype === 'surrounded-parry' ? JSON.stringify(surroundedEvents) : ''
     ]));
   }
   return lines.join('');

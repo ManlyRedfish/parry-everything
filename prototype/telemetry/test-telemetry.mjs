@@ -118,7 +118,7 @@ test('exports Swarm rules, pattern mode, and every fly offset under one successf
   assert.ok(csv.includes('"2000","true","0","","1","1","1"'));
   assert.ok(csv.includes('""offsetsMs"":[-20,-48]'));
   assert.ok(csv.includes('""offsetMs"":70'));
-  assert.ok(csv.endsWith(',"health","pattern","",""\r\n'));
+  assert.ok(csv.endsWith(',"health","pattern","","",""\r\n'));
 });
 
 // Only the documented manual boss events and their known phase/gear values
@@ -183,4 +183,31 @@ test('validates and exports Pond clears and duck-boss events', async () => {
   const csv = sessionsCsv([{ session_id, prototype, version, batch: part, play_time_ms, finished, events }]);
   assert.ok(csv.includes('""name"":""cleared"",""phase"":2,""boss"":false'));
   assert.ok(csv.includes('""name"":""parry"",""phase"":3,""boss"":true,""offsetMs"":-32'));
+});
+
+// Flow and points are only meaningful on some events, so a batch that puts
+// them elsewhere is a recorder bug and should not reach the database.
+test('validates and exports Surrounded strikes', async () => {
+  const writes = [];
+  const env = {
+    STATS: { prepare: () => ({ bind: (...args) => ({ run: () => writes.push(args) }) }) },
+    INGEST_LIMIT: { limit: async () => ({ success: true }) }
+  };
+  const batch = {
+    sessionId: crypto.randomUUID(), prototype: 'surrounded-parry', version: '1.0.0', batch: 0,
+    playTimeMs: 2300, finished: true,
+    events: [['surrounded', 500, 'parry', 1, 4, -32, null], ['surrounded', 1600, 'strike', 1, 4, null, 320]]
+  };
+  function send(body) {
+    return worker.fetch(new Request(origin + path, {
+      method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    }), env);
+  }
+  assert.equal((await send(batch)).status, 204);
+  assert.equal((await send({ ...batch, events: [['surrounded', 500, 'parry', 1, 4, null, null]] })).status, 400);
+  assert.equal((await send({ ...batch, events: [['surrounded', 500, 'hit', 1, 4, null, 10]] })).status, 400);
+  assert.equal((await send({ ...batch, prototype: 'pond-act' })).status, 400);
+  const [session_id, prototype, version, part, play_time_ms, finished, events] = writes[0];
+  const csv = sessionsCsv([{ session_id, prototype, version, batch: part, play_time_ms, finished, events }]);
+  assert.ok(csv.includes('""name"":""strike"",""crowd"":1,""flow"":4,""offsetMs"":null,""points"":320'));
 });
