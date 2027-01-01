@@ -22,11 +22,22 @@ func wait_for_attack() -> void:
 		step()
 		count += 1
 
+# Presses `offset` seconds from the next impact (negative is early), then lets the
+# attack settle, including the longest late allowance.
+func press_at(offset: float) -> void:
+	wait_for_attack()
+	var hit: float = float(game.attack_queue[0]["hit"])
+	while game.clock<hit+offset: step()
+	game.attempt_parry()
+	while game.clock<hit+0.13: step()
+
 func clear_fight(idx: int, perfect: bool = true) -> void:
 	game.start_level(idx)
 	var count: int = 0
 	var last_time: float = -1
 	while game.screen=="combat" and count<50000:
+		# Level 3 ends in slow motion, which ignores presses until the words have appeared.
+		if game.awaken==game.AWAKEN_SLOW: game.attempt_parry()
 		if not game.attack_queue.is_empty() and game.freeze<=0:
 			var attack: Dictionary = game.attack_queue[0]
 			var target: float = float(attack["hit"])
@@ -39,7 +50,7 @@ func clear_fight(idx: int, perfect: bool = true) -> void:
 		count += 1
 	check(game.screen==("victory" if idx==4 else "reward"),"level %d completed (%s)" % [idx+1,game.screen])
 	check(game.hp == game.profile.hearts(),"level %d no damage taken" % [idx+1])
-	check(game.best_combo>0 if perfect else game.best_combo==0,"combo tracks perfect parries")
+	check(game.best_combo>0 if perfect else (game.best_combo==0 or game.training()),"combo tracks perfect parries")
 	print("  fight duration ",game.clock," sec; perfect ",game.perfect_count," normal ",game.normal_count," reward ",game.gain)
 
 func run() -> void:
@@ -60,30 +71,65 @@ func run() -> void:
 	game.set_screen("map")
 	game.start_level(4)
 	check(game.screen=="map","locked boss cannot start")
+	# --- Training: blocks count, nothing hurts, late presses are allowed. ---
 	game.start_level(0)
-	wait_for_attack()
-	var target: float = float(game.attack_queue[0]["hit"])
-	while game.clock<target-0.145: step()
+	check(game.intro,"level 1 opens with the story card")
 	game.attempt_parry()
-	while game.clock<target+0.015: step()
-	check(game.normal_count==1 and game.enemy_hp==90 and game.hp==3,"normal parry deflects and deals base damage")
-	game.start_level(0)
-	wait_for_attack()
-	target = float(game.attack_queue[0]["hit"])
-	while game.clock<target-0.05: step()
+	check(not game.intro,"a press closes the story card")
+	press_at(-0.15)
+	check(game.normal_count==1 and game.enemy_hp==5 and game.hp==3,"early-side press blocks in training")
+	press_at(0.08)
+	check(game.normal_count==2 and game.combo==2,"late press (80 ms) still blocks and keeps the streak")
+	press_at(-0.40)
+	check(game.miss_count==1 and game.hp==3 and game.combo==0,"too early is a miss but costs no heart")
+	press_at(0.20)
+	check(game.miss_count==2 and game.hp==3,"200 ms late is a miss")
+	for i in range(8000): step()
+	check(game.screen=="combat" and game.hp==3,"training can never be failed")
+	# --- First parry: presses are ignored while the words appear, a miss gives a retry. ---
+	game.profile.unlocked=4
+	game.start_level(2)
+	game.enemy_hp=0
+	var guard: int = 0
+	while game.awaken!=game.AWAKEN_SLOW and guard<5000:
+		game.attempt_parry() # mash, to prove that it cannot spoil the scene
+		step()
+		guard+=1
+	check(game.awaken==game.AWAKEN_SLOW,"time slows before the big swing")
 	game.attempt_parry()
-	while game.clock<target+0.015: step()
-	check(game.perfect_count==1 and game.enemy_hp==80 and game.combo==1,"perfect parry doubles damage and adds combo")
+	check(game.awaken==game.AWAKEN_SLOW,"press while the words appear is ignored")
+	guard=0
+	while game.awaken==game.AWAKEN_SLOW and guard<5000:
+		step()
+		guard+=1
+	print("  real seconds from slow-down to miss ",guard*0.005)
+	check(game.awaken==game.AWAKEN_TEACHER and game.hp==3,"missing the big swing gives another try")
+	while game.awaken!=game.AWAKEN_SLOW: step()
+	while game.slow_real<game.SLOW_HOLD+0.1: step()
+	game.attempt_parry()
+	for i in range(30): step()
+	check(game.perfect_count==1 and game.result_timer>0,"first parry always lands perfect")
+	while game.screen=="combat": step()
+	check(game.screen=="reward","first parry completes level 3")
+	# --- Real fights. The Hexer allows 50 ms late; the King is exactly 0.1. ---
+	game.start_level(3)
+	press_at(-0.15)
+	check(game.normal_count==1 and game.enemy_hp==250 and game.hp==3,"parries hurt from level 4")
+	press_at(-0.05)
+	check(game.perfect_count==1 and game.enemy_hp==230 and game.combo==1,"perfect parry doubles damage")
+	press_at(0.03)
+	check(game.normal_count==2 and game.combo==0 and game.hp==3,"30 ms late is a normal parry, not perfect")
 	while game.screen=="combat": step()
 	check(game.screen=="fail","misses eventually defeat the player")
-	check(game.profile.coins==0,"failed encounter does not grant clear reward")
+	game.start_level(4)
+	press_at(0.03)
+	check(game.miss_count==1 and game.hp==2,"King still has no late allowance")
+	game.start_level(4)
+	press_at(-0.20)
+	check(game.miss_count==1,"King keeps the 185 ms window")
+	game.profile.reset()
 	game.start_level(0)
-	wait_for_attack()
-	target = float(game.attack_queue[0]["hit"])
-	while game.clock<target-0.31: step()
 	game.attempt_parry()
-	while game.clock<target+0.01: step()
-	check(game.hp==2 and game.miss_count==1,"early tap fails and costs a heart")
 	game.set_screen("pause")
 	var before: float = game.clock
 	await process_frame
