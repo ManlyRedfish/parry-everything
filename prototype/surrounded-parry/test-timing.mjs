@@ -116,4 +116,13 @@ ok(table['flow 30 99'].score < table['flow 30 3'].score, 'never striking should 
 ok(table['flow 60 3'].won > table['flow 60 10'].won, 'for shaky hands, cashing in early should be safer');
   ok(table['flow 30 10'].score > table['flow 30 3'].score, 'steady hands should earn more by riding the flow');
 }
+// 7. Press offsets reported for statistics point at the right blow.
+{
+  const seen = [], g = createGame({ ...DEFAULTS }, { seed: 5, onEvent: (n, d) => n === 'press' && seen.push(d.offsetMs) });
+  g.start(); g.press(50); g.release(60);
+  while (!g.state.blows.length) g.advance(g.state.t + 10);
+  const at = g.state.blows[0].at;
+  g.press(at + 90);                              // after the grace: this one hit
+  ok(seen[0] === null && seen[1] === 90, `press offsets were ${seen}`);
+}
 console.log(`All ${checks} checks passed.`);

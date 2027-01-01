@@ -238,6 +238,7 @@
       blows: [],               // visible attacks by landing time: {id, enemy, at, warnMs, kind, last}
       press: null,             // {at, until, open, held, caught, empty}
       lockedUntil: 0, shieldUntil: 0,
+      lastMissAt: null,        // landing time of the latest blow that hit, for press offsets
       nextCrowdAt: Infinity,
       parried: 0, perfect: 0, hits: 0, whiffs: 0, presses: 0, strikes: 0, dropped: 0, biggestStrike: 0
     };
@@ -373,7 +374,7 @@
         emit('absorbed', { angle: e.angle });
       } else {
         var lost = s.risk;
-        s.hits++; s.health--; s.flow = 0; s.risk = 0;
+        s.hits++; s.health--; s.lastMissAt = b.at; s.flow = 0; s.risk = 0;
         s.shieldUntil = s.t + cfg.hitShieldMs;
         s.press = null;                      // a hit also breaks a charge
         if (b.last) sendBack(e, 'hit');
@@ -447,7 +448,13 @@
       if ((s.press && (s.press.open || s.press.empty)) || when < s.lockedUntil) { emit('locked', {}); return false; }
       s.presses++;
       s.press = { at: when, until: when + cfg.parryActiveMs, open: true, held: true, caught: false, empty: false };
-      emit('swing', {});
+      // How far this press was from the nearest blow, for statistics only:
+      // negative is early, null means nobody was attacking. A blow that just
+      // got through counts for 400 ms, since the press was meant for it.
+      var offset = s.blows.length ? when - s.blows[0].at : null;
+      var late = s.lastMissAt === null ? Infinity : when - s.lastMissAt;
+      if (late <= 400 && (offset === null || late < Math.abs(offset))) offset = late;
+      emit('press', { offsetMs: offset === null ? null : Math.round(offset) });
       advance(when);
       return true;
     }
@@ -626,13 +633,14 @@
    * The one place gameplay events leave the page, in the same shape as the
    * other prototypes: a window event 'parry-prototype-event', and
    * window.parryPrototypeTrack(detail) if someone defined it.
-   * Names: start, phase, parry, whiff, hit, strike, gameOver, won.
+   * Names: start, phase, press, parry, whiff, hit, strike, gameOver, won.
+   * `crowd` is 1 to 3.
    * `watch: true` marks fights played by the Watch button, so they can be
    * left out of any statistics. This file itself sends nothing anywhere.
    */
-  var REPORTED = { start: 1, phase: 1, parry: 1, whiff: 1, hit: 1, strike: 1, gameOver: 1, won: 1 };
+  var REPORTED = { start: 1, phase: 1, press: 1, parry: 1, whiff: 1, hit: 1, strike: 1, gameOver: 1, won: 1 };
   function reportEvent(name, data) {
-    var detail = { prototype: 'surrounded-parry', name: name, pace: choice.pace, music: choice.music, watch: !!bot, t: Math.round(S.t), data: data || {} };
+    var detail = { prototype: 'surrounded-parry', name: name, pace: choice.pace, music: choice.music, watch: !!bot, crowd: S.crowd, t: Math.round(S.t), data: data || {} };
     // A listener's mistake must never break the game loop.
     try { window.dispatchEvent(new CustomEvent('parry-prototype-event', { detail: detail })); } catch (e) { /* ignore */ }
     try { if (typeof window.parryPrototypeTrack === 'function') window.parryPrototypeTrack(detail); } catch (e) { /* ignore */ }
@@ -771,7 +779,7 @@
     }
     var c;
     if (name === 'phase') { sfx.horn(); fx.banner = ['First crowd', 'Second crowd: spears', 'Third crowd: daggers strike twice'][d.phase - 1]; fx.bannerLife = 1; }
-    else if (name === 'swing') sfx.swing();
+    else if (name === 'press') sfx.swing();
     else if (name === 'parry') {
       sfx.parry(d.flow, d.perfect);
       fx.face = d.angle; fx.slash = 1; fx.perfect = d.perfect;

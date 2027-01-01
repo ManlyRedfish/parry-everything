@@ -47,7 +47,9 @@ Not covered: whether it is fun, and how the music sounds. Nobody had listened to
 
 ## Stats hook
 
-Same shape as the other prototypes: window event `parry-prototype-event`, and `window.parryPrototypeTrack(detail)` if defined. `detail` is `{ prototype: 'surrounded-parry', name, pace, music, watch, t, data }`. Names: `start`, `phase`, `parry`, `whiff`, `hit`, `strike`, `gameOver`, `won`. `strike` is new in this prototype. `watch: true` marks fights played by the Watch button. The file itself sends nothing anywhere.
+Same shape as the other prototypes: window event `parry-prototype-event`, and `window.parryPrototypeTrack(detail)` if defined. `detail` is `{ prototype: 'surrounded-parry', name, pace, music, watch, crowd, t, data }`. Names: `start`, `phase`, `press` (every accepted press, with its offset from the nearest blow), `parry`, `whiff`, `hit`, `strike`, `gameOver`, `won`. `strike` is new in this prototype. `watch: true` marks fights played by the Watch button. The file itself sends nothing anywhere.
+
+`site-stats.patch` adds this prototype, its hub card and its stats to the hosted site on branch `codex/parry-prototype-telemetry`. It lives here only until it has been applied there.
 
 ## Assets and AI disclosure
 
