@@ -1,2 +1,36 @@
-.godot/
+# Operating system files
+.DS_Store
+._*
+Thumbs.db
+Desktop.ini
+
+# Editors and temporary files
+.idea/
+.vscode/
+*.swp
+*~
 *.tmp
+*.log
+
+# Local environment and credentials
+.env
+.env.*
+!.env.example
+
+# Common dependency and build outputs
+node_modules/
+dist/
+build/
+coverage/
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+
+# Cloudflare local state and private gameplay exports
+.cloudflare/
+parry-stats*.csv
+
+# Godot editor cache
+.godot/

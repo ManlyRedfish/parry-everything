@@ -1,0 +1,1229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parry Everything: swarm parry prototype</title>
+<meta name="claude:search" content="A throwaway one-button browser game prototype. A frog on a lily pad is surrounded by swarms of flies and parries every one that lands inside a short timing window with a single press. Buttons switch between one-hit knockout and health with combos and score, and between random swarms and learnable attack patterns such as a triple or a fake-out that speed up, with sliders for every timing number. Dark arcade look drawn with simple shapes on a canvas.">
+<!--
+  THROWAWAY PROTOTYPE. Not the game, and it decides nothing.
+
+  Question it exists to answer (asked by a teammate on 2027-01-01):
+  "Do we stick with a rhythm game or just swarms? That's the big difference
+  between one-hit KO and combos + damage + score."
+
+  So this file lets the team feel three things with the same one button:
+    - Rules:   one hit ends the run   vs   health, combo and score
+    - Pattern: random swarms          vs   learnable patterns
+
+  "Learnable patterns" follows a second teammate's answer the same day:
+  "stick to rhythm with increased pacing and patterns. Not the kind of
+  rhythm where you're doing it to the beat of a song." So that mode has no
+  music and no metronome: it plays short named rhythms (a triple, quick-
+  quick-slow, a fake-out) that get faster and closer together.
+
+  Everything is in this one file on purpose, so it can be opened from disk,
+  attached to a chat, or hosted anywhere without a build step.
+
+  Layout of the file:
+    1. style block         page layout only
+    2. script block "core" game rules. No browser APIs, so test-timing.mjs
+                           can run it under Node.
+    3. last script block   drawing, sound, input, tuning panel, event reporting
+  (No literal tags are written in this comment: the test finds the core
+  block by searching for its opening tag, and would find this note first.)
+-->
+<style>
+  :root { color-scheme: dark; }
+  body {
+    margin: 0; padding: 16px; background: #0d0f16; color: #e8ecf4;
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 960px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.lead { margin: 0 0 12px; color: #aab1c4; }
+  canvas {
+    display: block; width: 100%; height: auto; aspect-ratio: 16 / 9;
+    background: #14161f; border-radius: 8px; cursor: pointer;
+    /* Stops mobile browsers from scrolling or zooming when the canvas is
+       tapped to parry, which would add input delay. */
+    touch-action: none; user-select: none; -webkit-user-select: none;
+  }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0; }
+  .bar .name { min-width: 64px; color: #aab1c4; }
+  button {
+    font: inherit; color: inherit; background: #262b3b; border: 1px solid #3a4157;
+    border-radius: 6px; padding: 6px 12px; cursor: pointer;
+  }
+  button:hover { background: #30374b; }
+  /* The selected option is marked by a thicker outline and a tick in its
+     label as well as colour, so it does not rely on colour alone. */
+  button[aria-pressed="true"] { border-color: #ffd84d; color: #ffd84d; box-shadow: inset 0 0 0 1px #ffd84d; }
+  .hint { color: #aab1c4; font-size: 13px; }
+  h2 { font-size: 15px; margin: 18px 0 6px; }
+  #log { margin: 0; padding-left: 20px; min-height: 4.4em; font-size: 14px; }
+  #log li { margin: 1px 0; }
+  .groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; }
+  fieldset { border: 1px solid #2d3346; border-radius: 8px; padding: 8px 12px 10px; margin: 0; }
+  legend { padding: 0 6px; color: #ffd84d; font-weight: 600; }
+  .row { display: grid; grid-template-columns: 1fr 74px; gap: 2px 8px; align-items: center; margin: 8px 0 0; }
+  .row label { font-size: 14px; }
+  .row output { text-align: right; font-variant-numeric: tabular-nums; }
+  .row input[type=range] { grid-column: 1 / 3; width: 100%; margin: 0; }
+  .row input[type=checkbox] { justify-self: end; width: 18px; height: 18px; }
+  .row .hint { grid-column: 1 / 3; }
+  textarea {
+    width: 100%; box-sizing: border-box; height: 5.5em; margin-top: 6px;
+    background: #14161f; color: #c9d0e2; border: 1px solid #2d3346; border-radius: 6px;
+    font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace;
+  }
+</style>
+</head>
+<body>
+<main>
+  <h1>Parry Everything: swarm parry prototype</h1>
+  <p class="lead">Throwaway build for comparing swarms with rhythm. Flies close in on the frog from all sides. Press <b>Space</b>, <b>left click</b> or <b>tap</b> the arena as a group reaches the ring: one press parries <b>everything</b> that lands inside its short window. A press that catches nothing leaves you open. <b>R</b> restarts, <b>M</b> mutes.</p>
+
+  <p class="hint" id="stats-notice" hidden>This prototype records anonymous gameplay stats</p>
+
+  <canvas id="game" width="960" height="540" aria-label="Game arena. Press Space or click to parry the flies as they reach the ring."></canvas>
+
+  <div class="bar" id="rulesBar" role="group" aria-label="Rules">
+    <span class="name">Rules</span>
+  </div>
+  <div class="bar" id="arrivalBar" role="group" aria-label="Attack pattern">
+    <span class="name">Pattern</span>
+  </div>
+  <div class="bar">
+    <button id="restart" type="button">Restart (R)</button>
+    <button id="mute" type="button">Mute (M)</button>
+    <span class="hint" id="modeNote"></span>
+  </div>
+
+  <h2>Last runs</h2>
+  <ol id="log" reversed></ol>
+
+  <h2>Tuning</h2>
+  <p class="hint">Sliders apply straight away and are remembered in this browser. Health applies from the next restart. All times are in milliseconds (1000 ms = 1 second). Every default is a first guess, not a team decision.</p>
+  <div class="groups" id="groups"></div>
+  <div class="bar">
+    <button id="reset" type="button">Reset to defaults</button>
+    <span class="hint">Found values that feel good? Copy the text below into Discord or an issue so the team can try the same settings.</span>
+  </div>
+  <textarea id="settings" readonly aria-label="Last result and current settings as JSON"></textarea>
+</main>
+
+<script src="../telemetry/session.js"></script>
+<script id="core">
+/*
+ * Game rules only. This block must not touch window, document, canvas or
+ * audio: test-timing.mjs evaluates it under Node to check the timing rules,
+ * and keeping the rules separate from the drawing is what makes them easy
+ * to carry into whichever engine the team picks.
+ */
+(function () {
+  'use strict';
+
+  /*
+   * Every number the team might want to argue about lives here. Units are in
+   * the key name: ...Ms = milliseconds, ...Pct = percent. All values are
+   * placeholders chosen so the first minute is playable, nothing more.
+   */
+  var DEFAULTS = {
+    // ---- The parry ----
+    // How long one press stays "live". Everything whose landing time falls
+    // inside it is parried, which is what lets one good press clear a whole
+    // group. Longer = easier and more forgiving of loose groups.
+    parryActiveMs: 130,
+    // An attacker that has already landed can still be parried this long
+    // afterwards. Players press a few tens of ms late on average; without
+    // this, presses that look on time get punished and the game feels unfair.
+    lateGraceMs: 40,
+    // Wait after a press that caught something. Short, so a good player can
+    // keep up with a fast stream.
+    recoverMs: 120,
+    // Wait after a press that caught nothing. Long, and this difference is
+    // the whole anti-mash rule: hammering the button mostly produces empty
+    // presses, and each one leaves the frog open for about half a second.
+    whiffMs: 380,
+
+    // ---- The swarm ----
+    // How long an attacker is visible before it lands. Every attacker uses
+    // the same value so that distance from the ring always means the same
+    // amount of time; that is what keeps a crowded screen readable.
+    travelMs: 1300,
+    swarmStart: 3,        // attackers in the first groups
+    growEveryWaves: 3,    // one more attacker per group every this many waves
+    swarmMax: 9,          // largest group
+    // How loosely the members of one group land, first to last. In one-hit
+    // rules this is capped so one press can always catch a whole group.
+    spreadMs: 80,
+    // Health rules only: chance that a lone straggler follows a group by
+    // 120 to 320 ms. Sometimes a late press catches both, sometimes the
+    // player has to choose. This is the "picking what to parry" part.
+    stragglerPct: 25,
+
+    // ---- Pace ----
+    gapMs: 1500,          // time between random groups at the start
+    // Each wave (random) or each pattern (patterns) is this much faster.
+    // Eric's note on the frog prototype: the speed-up is where the tension
+    // comes from ("anxiety inducing means good").
+    speedUpPct: 4,
+    gapFloorMs: 560,      // random groups never come faster than this
+    // Patterns are written in "units": the gap between two quick hits.
+    // 520 ms is slow enough to read a pattern the first time it appears.
+    patternUnitMs: 520,
+    patternUnitFloorMs: 360,  // quick hits never come closer than this
+    patternSpreadMs: 30,      // how loosely a group lands around its moment
+    // A fake-out group turns back this long before it would have landed.
+    // Shorter = nastier, because the player has less time to hold back.
+    feintStopMs: 220,
+
+    // ---- Health, combo and score rules ----
+    playerHealth: 5,
+    // After a hit, further attackers bounce off harmlessly for this long.
+    // Without it a single missed group of six would cost six health at once.
+    hitShieldMs: 600,
+    comboStep: 5,         // every this many parries in a row adds +1 to the multiplier
+    whiffBreaksCombo: true,
+
+    // ---- Display (read by the page, not by the rules) ----
+    showWaveArcs: true,
+    showPatternName: true,
+    reduceShake: false
+  };
+
+  /*
+   * Small seeded random generator (mulberry32, public domain algorithm).
+   * Math.random cannot be seeded, and the timing test needs the same waves
+   * on every run to be able to compare frame rates.
+   */
+  function makeRng(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /*
+   * The learnable patterns. Times are in units (the gap between two quick
+   * hits), measured from the start of the pattern:
+   *   hits   moments a group lands
+   *   feints moments a group looks like it will land, then turns back
+   *   end    where the pattern's own rhythm ends; a rest is added after it
+   * They are short on purpose. A pattern only becomes "learnable" if the
+   * player meets the same shape again a few seconds later and recognises it.
+   * There is no music or metronome behind them: the rhythm is in the
+   * attacks themselves, which is what the team asked to try.
+   */
+  var PATTERNS = [
+    { name: 'Steady',             hits: [0, 2, 4, 6],    feints: [],  end: 6 },
+    { name: 'Triple',             hits: [0, 1, 2],       feints: [],  end: 2 },
+    { name: 'Quick, quick, slow', hits: [0, 1, 3],       feints: [],  end: 3 },
+    { name: 'Gallop',             hits: [0, 1, 4, 5],    feints: [],  end: 5 },
+    // Two steady hits set up an expectation, the third turns back, and the
+    // real one lands a unit later. Pressing on the fake is an empty press.
+    { name: 'Fake-out',           hits: [0, 2, 5],       feints: [4], end: 5 },
+    { name: 'Long wait',          hits: [0, 4, 5],       feints: [],  end: 5 }
+  ];
+
+  /**
+   * Produces the stream of waves, one item at a time, always in time order.
+   *
+   * @param {object} cfg   Live settings object; read again for every wave so
+   *                       slider changes apply to the next wave.
+   * @param {object} opts  arrival: 'random' | 'pattern'.
+   *                       fair: true for one-hit rules. A fair stream never
+   *                       asks for something one button cannot do: every
+   *                       group fits inside one press and there are no
+   *                       stragglers. Health rules may be unfair on purpose.
+   *                       rng: function returning 0..1.
+   * @returns {{next: function(): object, info: object}}
+   *   next() returns { at, firstAt, attackers, feint, patternName, ... }.
+   *   Times are landing times in ms on the game clock. An item with
+   *   feint: true is a fake-out group that never lands. info holds the
+   *   current pace and pattern name for the display.
+   */
+  function createSpawner(cfg, opts) {
+    var rng = opts.rng, fair = !!opts.fair, patterned = opts.arrival === 'pattern';
+    var info = { gapMs: 0, unitMs: 0 };
+    var wave = 0;            // waves produced so far
+    var lastLanding = 0;     // landing time of the latest attacker produced
+    var queue = [];          // pattern mode: groups of the current pattern
+    var patternNo = 0, lastPattern = -1, patternEnd = 0;
+
+    /*
+     * The shortest time between the last attacker of one group and the first
+     * of the next that a careful player can still handle: the press that
+     * caught the first group has to finish (active + recover) before the
+     * next press, plus a human margin in ms.
+     */
+    function minRest(margin) { return cfg.parryActiveMs + cfg.recoverMs + margin; }
+
+    function startDelay() { return 600 + rng() * 500; }
+
+    /* A fair group must fit in one press with 70 ms to spare for the player. */
+    function capSpread(spread) {
+      return fair ? Math.max(0, Math.min(spread, cfg.parryActiveMs + cfg.lateGraceMs - 70)) : spread;
+    }
+
+    /**
+     * Builds the attackers of one group landing around `centre`.
+     * Members share an arc of the circle so a group reads as one shape
+     * instead of unrelated dots. One group in five surrounds the frog,
+     * because "surrounded" is the feeling a swarm should have.
+     */
+    function makeGroup(centre, size, spread) {
+      var list = [], base = rng() * Math.PI * 2;
+      var ringed = size >= 4 && rng() < 0.2;
+      var arc = ringed ? Math.PI * 2 * (size - 1) / size : Math.min(Math.PI * 1.5, 0.35 + size * 0.2);
+      for (var i = 0; i < size; i++) {
+        var k = size === 1 ? 0 : i / (size - 1) - 0.5;
+        list.push({ at: centre + (rng() - 0.5) * spread, angle: base + k * arc, kind: 'fly' });
+      }
+      list.sort(function (p, q) { return p.at - q.at; });
+      return { list: list, base: base, arc: arc };
+    }
+
+    function sizeFor(n) {
+      return Math.max(1, Math.min(Math.round(cfg.swarmMax), Math.round(cfg.swarmStart) + Math.floor(n / Math.max(1, cfg.growEveryWaves))));
+    }
+
+    function finish(item, group) {
+      item.attackers = group.list; item.base = group.base; item.arc = group.arc;
+      item.firstAt = group.list[0].at;
+      lastLanding = group.list[group.list.length - 1].at;
+      item.index = wave++;
+      return item;
+    }
+
+    function nextRandom() {
+      var spread = capSpread(cfg.spreadMs);
+      // Geometric speed-up: each wave is speedUpPct faster than the last
+      // until the floor. The +/-15% wobble stops the stream from becoming a
+      // rhythm by accident, which would blur the comparison with pattern mode.
+      var gap = Math.max(cfg.gapFloorMs, cfg.gapMs * Math.pow(1 - cfg.speedUpPct / 100, wave)) * (0.85 + 0.3 * rng());
+      info.gapMs = gap;
+      // The first group needs its full travel time on screen, plus a moment
+      // for the player to look at the arena. startDelay() varies that moment
+      // so a fixed mashing rhythm cannot happen to line up with it every run.
+      var centre = wave === 0 ? cfg.travelMs + startDelay()
+        : Math.max(lastLanding + spread / 2 + minRest(150), lastLanding + gap);
+      var item = finish({ at: centre }, makeGroup(centre, sizeFor(wave), spread));
+      if (!fair && item.index >= 2 && rng() * 100 < cfg.stragglerPct) {
+        // Arrives from the far side so it is not mistaken for part of the group.
+        var s = { at: lastLanding + 120 + rng() * 200, angle: item.base + Math.PI, kind: 'straggler' };
+        item.attackers.push(s); lastLanding = s.at;
+      }
+      return item;
+    }
+
+    /**
+     * Queues every group of the next pattern. The run opens by teaching the
+     * patterns one at a time in a fixed order, then picks at random without
+     * repeating the previous one. Two things then build the pressure:
+     * the unit shrinks (faster) and the rest between patterns shrinks until
+     * they run into each other (combining).
+     */
+    function buildPattern() {
+      var pick = patternNo < PATTERNS.length ? patternNo : Math.floor(rng() * PATTERNS.length);
+      if (pick === lastPattern) pick = (pick + 1) % PATTERNS.length;
+      lastPattern = pick;
+      var pat = PATTERNS[pick];
+      var spread = capSpread(cfg.patternSpreadMs);
+      // The unit may not outrun the button: two hits one unit apart must
+      // still both be parryable, however fast the run has become.
+      var unit = Math.max(cfg.patternUnitFloorMs, spread + minRest(100),
+        cfg.patternUnitMs * Math.pow(1 - cfg.speedUpPct / 100, patternNo));
+      info.unitMs = unit;
+      var start = patternNo === 0 ? cfg.travelMs + startDelay() : patternEnd;
+      // Rest after a pattern: four units at first so each shape stands
+      // alone, down to two so later patterns chain into longer phrases.
+      var rest = Math.max(2, 4 - Math.floor(patternNo / 4));
+      patternEnd = start + (pat.end + rest) * unit;
+      // One size per pattern, so the rhythm is the only thing changing
+      // inside it. Grows by one every two patterns.
+      var size = Math.max(1, Math.min(Math.round(cfg.swarmMax), Math.round(cfg.swarmStart) - 1 + Math.floor(patternNo / 2)));
+      var moments = pat.hits.map(function (u) { return { u: u, feint: false }; })
+        .concat(pat.feints.map(function (u) { return { u: u, feint: true }; }))
+        .sort(function (p, q) { return p.u - q.u; });
+      moments.forEach(function (m, i) {
+        var at = start + m.u * unit;
+        var group = makeGroup(at, size, spread);
+        var item = { at: at, feint: m.feint, patternName: i === 0 ? pat.name : null, patternNo: patternNo };
+        if (m.feint) {
+          // Not counted as a wave: nothing lands, so there is nothing to judge.
+          item.attackers = group.list; item.base = group.base; item.arc = group.arc; item.firstAt = group.list[0].at;
+        } else {
+          finish(item, group);
+        }
+        queue.push(item);
+      });
+      var last = queue[queue.length - 1];
+      if (!fair && patternNo >= 2 && !last.feint && rng() * 100 < cfg.stragglerPct) {
+        // Half a unit after the pattern's final hit, from the far side:
+        // the off-beat is the pattern-mode version of "picking what to parry".
+        var s = { at: last.at + unit / 2, angle: last.base + Math.PI, kind: 'straggler' };
+        last.attackers.push(s); lastLanding = s.at;
+      }
+      patternNo++;
+    }
+
+    function nextPattern() {
+      if (!queue.length) buildPattern();
+      return queue.shift();
+    }
+
+    return { next: patterned ? nextPattern : nextRandom, info: info };
+  }
+
+  /**
+   * One run of the game.
+   *
+   * Time is passed in by the caller as an absolute game clock in ms
+   * (advance(now), press(now)) instead of per-frame steps. Outcomes are then
+   * decided by comparing landing times with press times only, so the result
+   * is identical at 20 or 240 frames per second; a slow machine draws less
+   * often but judges exactly the same.
+   *
+   * @param {object} cfg   Settings (see DEFAULTS). Read live.
+   * @param {object} opts  rules: 'ko' (one hit ends it) | 'health'.
+   *                       arrival: 'random' | 'pattern'.
+   *                       seed: number, for repeatable waves.
+   *                       onEvent(name, data): every state change is
+   *                       announced here; the rules never draw or play sound.
+   * @returns {{state, start, advance, press, summary, info}}
+   */
+  function createGame(cfg, opts) {
+    opts = opts || {};
+    var emit = opts.onEvent || function () {};
+    var rules = opts.rules === 'health' ? 'health' : 'ko';
+    var arrival = opts.arrival === 'pattern' ? 'pattern' : 'random';
+    var spawner = createSpawner(cfg, {
+      arrival: arrival, fair: rules === 'ko',
+      rng: makeRng(opts.seed == null ? Math.floor(Math.random() * 1e9) : opts.seed)
+    });
+    var pending = null;      // next item from the spawner, not yet on screen
+    var nextId = 1;
+
+    var s = {
+      mode: 'ready',         // 'ready' | 'playing' | 'over'
+      rules: rules, arrival: arrival,
+      t: 0,                  // game clock, ms
+      health: 1, maxHealth: 1,
+      score: 0, combo: 0, bestCombo: 0,
+      waves: 0,              // waves fully resolved (parried or not)
+      cleanWaves: 0,         // waves with every attacker parried
+      parried: 0, hits: 0, absorbed: 0, presses: 0, whiffs: 0, bestClear: 0,
+      attackers: [],         // on screen, sorted by landing time
+      feints: [],            // fake-out attackers: drawn, never judged
+      wavesOpen: {},         // index -> bookkeeping for waves still in play
+      press: null,           // the latest press: {at, from, until, caught, open}
+      lockedUntil: 0,        // presses before this time are ignored
+      shieldUntil: 0,        // health rules: no damage before this time
+      lastHitAt: null        // landing time of the most recent damaging fly
+    };
+
+    function start() {
+      s.mode = 'playing'; s.t = 0;
+      s.maxHealth = rules === 'ko' ? 1 : Math.max(1, Math.round(cfg.playerHealth));
+      s.health = s.maxHealth;
+      pending = spawner.next();
+      emit('start', { rules: rules, arrival: arrival });
+    }
+
+    /** Is this attacker's landing time inside the latest press? */
+    function covered(a) {
+      var p = s.press;
+      return !!p && a.at >= p.from && a.at <= p.until;
+    }
+
+    /*
+     * When the fate of an attacker is known. A covered attacker is parried
+     * at the moment it lands (or at once, if it had already landed and the
+     * press arrived within the grace). An uncovered one only hits when its
+     * grace runs out, because until then a press could still save it.
+     */
+    function decisionTime(a) {
+      return covered(a) ? Math.max(a.at, s.press.at) : a.at + cfg.lateGraceMs;
+    }
+
+    function summary() {
+      return {
+        rules: rules, arrival: arrival, score: s.score, waves: s.waves, cleanWaves: s.cleanWaves,
+        timeMs: Math.round(s.t), parried: s.parried, hits: s.hits, bestCombo: s.bestCombo,
+        bestClear: s.bestClear, presses: s.presses, whiffs: s.whiffs
+      };
+    }
+
+    function materialise(item) {
+      if (item.patternName) emit('pattern', { name: item.patternName, number: item.patternNo });
+      if (item.feint) {
+        item.attackers.forEach(function (a) { a.id = nextId++; s.feints.push(a); });
+        return;
+      }
+      s.wavesOpen[item.index] = {
+        index: item.index, at: item.at, base: item.base, arc: item.arc,
+        size: item.attackers.length, left: item.attackers.length, parried: 0, hit: 0
+      };
+      item.attackers.forEach(function (a) {
+        a.id = nextId++; a.wave = item.index;
+        s.attackers.push(a);
+      });
+      // Kept sorted so the head of the list is always the next to be judged.
+      s.attackers.sort(function (p, q) { return p.at - q.at; });
+      emit('wave', { index: item.index, size: item.attackers.length, at: item.at });
+    }
+
+    function resolve(a) {
+      s.attackers.shift();
+      var w = s.wavesOpen[a.wave], p = s.press;
+      if (covered(a)) {
+        p.caught++; s.parried++; s.combo++;
+        if (s.combo > s.bestCombo) s.bestCombo = s.combo;
+        // Combo multiplier: +1 for every comboStep parries in a row. This is
+        // what makes a long clean streak worth more than the same parries
+        // with hits in between.
+        var mult = 1 + Math.floor(s.combo / Math.max(1, cfg.comboStep));
+        s.score += 10 * mult;
+        w.parried++;
+        // offsetMs: how long after the landing the press came. Negative
+        // means the press was early and the attacker flew into the window.
+        emit('parried', { id: a.id, angle: a.angle, kind: a.kind, offsetMs: p.at - a.at, caught: p.caught, combo: s.combo, mult: mult });
+      } else if (s.t < s.shieldUntil) {
+        s.absorbed++;
+        emit('absorbed', { id: a.id, angle: a.angle });
+      } else {
+        s.hits++; s.health--; s.combo = 0; w.hit++;
+        s.lastHitAt = a.at;
+        s.shieldUntil = s.t + (rules === 'health' ? cfg.hitShieldMs : 0);
+        emit('hit', { id: a.id, angle: a.angle, health: s.health, wave: a.wave });
+        if (s.health <= 0) { s.mode = 'over'; emit('gameOver', summary()); return; }
+      }
+      if (--w.left === 0) {
+        delete s.wavesOpen[a.wave];
+        s.waves++;
+        if (w.parried === w.size) s.cleanWaves++;
+        emit('waveCleared', { index: w.index, size: w.size, parried: w.parried, hit: w.hit });
+      }
+    }
+
+    function closeWindow() {
+      var p = s.press;
+      p.open = false;
+      if (p.caught === 0) {
+        // The anti-mash rule: an empty press costs a long wait, and in
+        // health rules the combo too, so guessing is always worse than
+        // waiting for the group.
+        s.whiffs++;
+        s.lockedUntil = p.until + cfg.whiffMs;
+        if (rules === 'health' && cfg.whiffBreaksCombo) s.combo = 0;
+        emit('whiff', {});
+      } else {
+        s.lockedUntil = p.until + cfg.recoverMs;
+        // Catching several with one press is the skill a swarm rewards, so
+        // the bonus grows with the square of the catch: 2 -> 20, 5 -> 125.
+        var bonus = p.caught >= 2 ? p.caught * p.caught * 5 : 0;
+        s.score += bonus;
+        if (p.caught > s.bestClear) s.bestClear = p.caught;
+        emit('clear', { caught: p.caught, bonus: bonus, combo: s.combo });
+      }
+    }
+
+    /**
+     * Moves the game clock to `to` (ms), handling everything due on the way
+     * in strict time order: spawns, attackers being judged, and the
+     * end of the press window. Order matters for combo, score and health,
+     * and doing it by event time instead of by frame is what keeps it the
+     * same at any frame rate.
+     */
+    function advance(to) {
+      if (s.mode !== 'playing') return;
+      for (;;) {
+        var te = Infinity, what = '';
+        var tl = pending.firstAt - cfg.travelMs;
+        if (tl < te) { te = tl; what = 'spawn'; }
+        // Attackers are checked before the window end so one landing exactly
+        // as the window closes still counts as caught.
+        if (s.attackers.length) {
+          var ta = decisionTime(s.attackers[0]);
+          if (ta <= te) { te = ta; what = 'attacker'; }
+        }
+        if (s.press && s.press.open && s.press.until < te) { te = s.press.until; what = 'window'; }
+        if (te > to) break;
+        if (te > s.t) s.t = te;
+        if (what === 'spawn') { materialise(pending); pending = spawner.next(); }
+        else if (what === 'attacker') { resolve(s.attackers[0]); if (s.mode !== 'playing') return; }
+        else closeWindow();
+      }
+      if (to > s.t) s.t = to;
+      // Fake-outs have no outcome, so they are only tidied up here once
+      // they have had time to fly back out of view.
+      if (s.feints.length && s.feints[0].at + 600 < s.t) {
+        s.feints = s.feints.filter(function (f) { return f.at + 600 >= s.t; });
+      }
+    }
+
+    /**
+     * The one button.
+     * @param {number} when  Game clock time of the press, ms. Pass the real
+     *        moment of the key or tap, not the time of the last drawn frame,
+     *        or timing would feel different on slow machines.
+     * @returns {boolean} true if a parry window opened; false if the press
+     *        was ignored because a window is open or the frog is recovering.
+     */
+    function press(when) {
+      if (s.mode !== 'playing') return false;
+      advance(when);
+      if (s.mode !== 'playing') return false;
+      if ((s.press && s.press.open) || when < s.lockedUntil) {
+        emit('locked', {});
+        return false;
+      }
+      s.presses++;
+      s.press = { at: when, from: when - cfg.lateGraceMs, until: when + cfg.parryActiveMs, caught: 0, open: true };
+      // Use the next real fly's landing time for an empty press. A recent
+      // hit can be a closer target when the player pressed just too late.
+      // Feints have no judged impact and are excluded by the attack list.
+      var offsetMs = s.attackers.length ? when - s.attackers[0].at : null;
+      var lateMs = s.lastHitAt === null ? null : when - s.lastHitAt;
+      if (lateMs !== null && lateMs <= 400 && (offsetMs === null || lateMs < Math.abs(offsetMs))) offsetMs = lateMs;
+      emit('parryStart', { offsetMs: offsetMs });
+      // Judge anything that had already landed and was waiting in its grace,
+      // so the player hears the parry on the press and not a frame later.
+      advance(when);
+      return true;
+    }
+
+    return { state: s, start: start, advance: advance, press: press, summary: summary, info: spawner.info };
+  }
+
+  // globalThis so the same block works in a browser and when the test file
+  // evaluates it under Node.
+  globalThis.SwarmParry = { DEFAULTS: DEFAULTS, PATTERNS: PATTERNS, createGame: createGame, createSpawner: createSpawner, makeRng: makeRng };
+})();
+</script>
+
+<script>
+/*
+ * Page layer: drawing, sound, input, the tuning panel and event reporting.
+ * Nothing here decides an outcome; it only shows what the core announced.
+ */
+(function () {
+  'use strict';
+  var DEFAULTS = SwarmParry.DEFAULTS;
+  var STORE_KEY = 'parry-everything.swarm-parry.v1';
+
+  // ---- Settings ------------------------------------------------------------
+  var cfg = {}, choice = { rules: 'ko', arrival: 'random' };
+  Object.keys(DEFAULTS).forEach(function (k) { cfg[k] = DEFAULTS[k]; });
+  // localStorage can be missing or throw (private windows, sandboxed frames),
+  // so every use is wrapped and the page works without it.
+  try {
+    var saved = JSON.parse(localStorage.getItem(STORE_KEY) || '{}');
+    Object.keys(DEFAULTS).forEach(function (k) {
+      if (saved.cfg && typeof saved.cfg[k] === typeof DEFAULTS[k]) cfg[k] = saved.cfg[k];
+    });
+    if (saved.rules === 'health') choice.rules = 'health';
+    if (saved.arrival === 'pattern') choice.arrival = 'pattern';
+  } catch (e) { /* start from defaults */ }
+
+  var lastResult = null;
+  var settingsEl = document.getElementById('settings');
+  function saveCfg() {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify({ cfg: cfg, rules: choice.rules, arrival: choice.arrival })); } catch (e) { /* not remembered */ }
+    settingsEl.value = JSON.stringify({ prototype: 'swarm-parry', rules: choice.rules, pattern: choice.arrival, lastResult: lastResult, settings: cfg });
+  }
+
+  // [group, key, label, min, max, step, hint]
+  var CONTROLS = [
+    ['Parry', 'parryActiveMs', 'Parry window', 40, 300, 10, 'How long one press stays live. Everything landing inside it is parried.'],
+    ['Parry', 'lateGraceMs', 'Late forgiveness', 0, 120, 10, 'A press this long after a landing still counts.'],
+    ['Parry', 'recoverMs', 'Wait after a parry that caught something', 0, 500, 10],
+    ['Parry', 'whiffMs', 'Wait after an empty press', 0, 1000, 20, 'The anti-mash rule. At 0, mashing gets much further.'],
+    ['Swarm', 'travelMs', 'Warning time', 600, 2500, 50, 'How long a fly is visible before it lands.'],
+    ['Swarm', 'swarmStart', 'Flies per group at the start', 1, 8, 1],
+    ['Swarm', 'growEveryWaves', 'One more fly every N waves', 1, 10, 1],
+    ['Swarm', 'swarmMax', 'Largest group', 1, 16, 1],
+    ['Swarm', 'spreadMs', 'How loosely a random group lands', 0, 300, 10, 'One-hit rules cap this so one press can always catch the whole group.'],
+    ['Swarm', 'stragglerPct', 'Chance of a straggler', 0, 100, 5, 'Health rules only. A lone yellow one follows the group; sometimes a late press gets both, sometimes you must choose.'],
+    ['Pace', 'gapMs', 'Random: time between groups at the start', 600, 3000, 50],
+    ['Pace', 'gapFloorMs', 'Random: fastest it gets', 300, 1500, 20],
+    ['Pace', 'speedUpPct', 'Speed-up per wave (random) or per pattern', 0, 15, 1],
+    ['Patterns', 'patternUnitMs', 'Gap between two quick hits at the start', 300, 900, 10],
+    ['Patterns', 'patternUnitFloorMs', 'Fastest that gap gets', 200, 700, 10, 'Also limited by the parry and wait times, so back-to-back hits stay possible.'],
+    ['Patterns', 'patternSpreadMs', 'How loosely a group lands', 0, 120, 5],
+    ['Patterns', 'feintStopMs', 'Fake-out turns back this long before landing', 80, 500, 10, 'Shorter is nastier.'],
+    ['Patterns', 'showPatternName', 'Show the name of each pattern as it starts', 0, 0, 0, 'Turn off to test whether the shapes can be read without help.'],
+    ['Health, combo and score', 'playerHealth', 'Health', 1, 10, 1],
+    ['Health, combo and score', 'hitShieldMs', 'Safe time after a hit', 0, 1500, 50, 'So one missed group costs one health, not six.'],
+    ['Health, combo and score', 'comboStep', 'Parries in a row per +1 multiplier', 1, 20, 1],
+    ['Health, combo and score', 'whiffBreaksCombo', 'An empty press breaks the combo'],
+    ['Display', 'showWaveArcs', 'Show a closing arc for each group', 0, 0, 0, 'A second timing cue that does not depend on counting flies.'],
+    ['Display', 'reduceShake', 'Reduce screen shake and flashes']
+  ];
+
+  function buildPanel() {
+    var groupsEl = document.getElementById('groups');
+    groupsEl.textContent = '';
+    var sets = {};
+    CONTROLS.forEach(function (c) {
+      var group = c[0], key = c[1];
+      if (!sets[group]) {
+        var fs = document.createElement('fieldset');
+        var lg = document.createElement('legend');
+        lg.textContent = group;
+        fs.appendChild(lg);
+        groupsEl.appendChild(fs);
+        sets[group] = fs;
+      }
+      var row = document.createElement('div'); row.className = 'row';
+      var label = document.createElement('label'); label.textContent = c[2]; label.htmlFor = 'c-' + key;
+      var input = document.createElement('input'); input.id = 'c-' + key;
+      row.appendChild(label);
+      if (typeof DEFAULTS[key] === 'boolean') {
+        input.type = 'checkbox'; input.checked = cfg[key];
+        input.addEventListener('change', function () { cfg[key] = input.checked; saveCfg(); input.blur(); });
+        row.appendChild(input);
+      } else {
+        var out = document.createElement('output');
+        var unit = /Ms$/.test(key) ? ' ms' : /Pct$/.test(key) ? ' %' : '';
+        var show = function () { out.textContent = cfg[key] + unit; };
+        input.type = 'range'; input.min = c[3]; input.max = c[4]; input.step = c[5]; input.value = cfg[key];
+        input.addEventListener('input', function () { cfg[key] = Number(input.value); show(); saveCfg(); });
+        // Give the keyboard back to the game after a drag; otherwise Space
+        // would be swallowed by the slider that still has focus.
+        input.addEventListener('change', function () { input.blur(); });
+        show();
+        row.appendChild(out);
+        row.appendChild(input);
+      }
+      if (c[6]) {
+        var hint = document.createElement('div'); hint.className = 'hint'; hint.textContent = c[6];
+        row.appendChild(hint);
+      }
+      sets[group].appendChild(row);
+    });
+    saveCfg();
+  }
+
+  // ---- Rules and pattern switches -----------------------------------------
+  var OPTIONS = {
+    rules: [['ko', 'One hit ends it'], ['health', 'Health, combo and score']],
+    arrival: [['random', 'Random swarms'], ['pattern', 'Learnable patterns']]
+  };
+  var NOTES = {
+    'ko/random': 'Pure swarm survival. Every group fits in one press, so every hit is your own timing.',
+    'health/random': 'Swarm with a score. Yellow stragglers follow some groups; catch both with a late press, or choose.',
+    'ko/pattern': 'Rhythm without a song: named patterns (triple, quick-quick-slow, fake-out) that speed up and run together. One mistake ends it.',
+    'health/pattern': 'The same patterns with a score. Yellow stragglers land just after some patterns.'
+  };
+  var optionButtons = [];
+  function buildSwitch(barId, field) {
+    var bar = document.getElementById(barId);
+    OPTIONS[field].forEach(function (o) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.addEventListener('click', function () {
+        choice[field] = o[0]; saveCfg(); showChoice(); newGame(); b.blur();
+      });
+      bar.appendChild(b);
+      optionButtons.push({ el: b, field: field, value: o[0], label: o[1] });
+    });
+  }
+  function showChoice() {
+    optionButtons.forEach(function (o) {
+      var on = choice[o.field] === o.value;
+      o.el.setAttribute('aria-pressed', on ? 'true' : 'false');
+      o.el.textContent = (on ? '\u2713 ' : '') + o.label;
+    });
+    document.getElementById('modeNote').textContent = NOTES[choice.rules + '/' + choice.arrival];
+  }
+
+  // ---- Event reporting -----------------------------------------------------
+  /**
+   * The single place every gameplay event leaves the page, so a stats
+   * script can hook in without reading the game code. Two ways to listen:
+   *
+   *   window.addEventListener('parry-prototype-event', function (e) { e.detail ... });
+   *   window.parryPrototypeTrack = function (detail) { ... };
+   *
+   * detail = { prototype: 'swarm-parry', name, rules, pattern, t, data }
+   *   name: 'start' | 'wave' | 'press' | 'catch' | 'parry' | 'whiff' |
+   *         'hit' | 'restart' | 'gameOver'
+   *   t:    game clock in ms when it happened
+   * 'press' reports an accepted input. 'catch' gives each fly's exact offset
+   * immediately, including catches before a restart or the end of a run.
+   * 'parry' still summarizes the whole window once it closes.
+   */
+  function reportEvent(name, data) {
+    var detail = { prototype: 'swarm-parry', name: name, rules: S.rules, pattern: S.arrival, t: Math.round(S.t), data: data || {} };
+    // A listener's mistake must never be able to break the game loop.
+    try { window.dispatchEvent(new CustomEvent('parry-prototype-event', { detail: detail })); } catch (e) { /* ignore */ }
+    try { if (typeof window.parryPrototypeTrack === 'function') window.parryPrototypeTrack(detail); } catch (e) { /* ignore */ }
+  }
+
+  // Subscribe to the documented hook so the hosted recorder consumes only
+  // the chosen modes, tuning controls and timing outcomes it needs.
+  var telemetry = window.createParryTelemetry?.('swarm-parry', '1.0.0', function () {
+    var settings = Object.fromEntries(CONTROLS.map(function (c) {
+      var value = cfg[c[1]];
+      if (typeof value === 'number') {
+        value = Number.isFinite(value) ? Math.min(c[4], Math.max(c[3], value)) : DEFAULTS[c[1]];
+      }
+      return [c[1], value];
+    }));
+    settings.rules = S.rules;
+    settings.pattern = S.arrival;
+    return settings;
+  });
+  if (telemetry) {
+    document.getElementById('stats-notice').hidden = false;
+    window.addEventListener('parry-prototype-event', function (event) {
+      var detail = event.detail;
+      if (detail?.prototype !== 'swarm-parry') return;
+      try {
+        if (detail.name === 'start') telemetry.start();
+        else if (detail.name === 'press') telemetry.event('parryStart', { offset: detail.data.offsetMs });
+        else if (detail.name === 'catch') telemetry.event('parried', { offset: detail.data.offsetMs });
+        else if (detail.name === 'hit') telemetry.event('hit');
+        else if (detail.name === 'restart' || detail.name === 'gameOver') telemetry.finish();
+      } catch (e) { /* Recording cannot interrupt play. */ }
+    });
+  }
+
+  // ---- Sound ---------------------------------------------------------------
+  // Every sound is synthesised here, so there are no asset files, sources or
+  // licences to record. They are placeholders, not an audio direction.
+  var audio = null, master = null, muted = false;
+  function ensureAudio() {
+    // Browsers only allow sound after a user gesture, so this is called from
+    // the first key or click and not at page load.
+    if (audio) { if (audio.state === 'suspended') audio.resume(); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    try { audio = new AC(); master = audio.createGain(); master.connect(audio.destination); } catch (e) { audio = null; }
+  }
+  /** One decaying tone sliding from f0 to f1 Hz over `dur` seconds. */
+  function tone(type, f0, f1, dur, gain, delay) {
+    if (!audio || muted) return;
+    var t0 = audio.currentTime + (delay || 0);
+    var o = audio.createOscillator(), g = audio.createGain();
+    o.type = type;
+    o.frequency.setValueAtTime(f0, t0);
+    o.frequency.exponentialRampToValueAtTime(Math.max(1, f1), t0 + dur);
+    g.gain.setValueAtTime(gain, t0);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(master);
+    o.start(t0); o.stop(t0 + dur + 0.02);
+  }
+  // A minor pentatonic scale: any run of these notes sounds fine together,
+  // so a press that catches six flies plays a rising run instead of noise.
+  var SCALE = [440, 523, 587, 659, 784, 880, 1047, 1175, 1319, 1568];
+  var sfx = {
+    parry:  function (n) { var f = SCALE[Math.min(SCALE.length - 1, n - 1)]; tone('square', f * 2, f * 2, 0.09, 0.07); tone('triangle', f, f, 0.16, 0.14); },
+    clear:  function (n) { if (n >= 3) tone('sine', 2093, 3136, 0.3, 0.09, 0.02); },
+    whiff:  function () { tone('sine', 300, 170, 0.12, 0.12); },
+    locked: function () { tone('square', 140, 120, 0.04, 0.04); },
+    hit:    function () { tone('sine', 150, 45, 0.28, 0.5); tone('sawtooth', 90, 40, 0.14, 0.18); },
+    absorb: function () { tone('sine', 220, 180, 0.05, 0.05); },
+    // A soft whoosh when a fake-out turns back, so the trick is audible too.
+    feint:  function () { tone('sine', 700, 260, 0.14, 0.08); },
+    over:   function () { [330, 262, 196].forEach(function (f, i) { tone('triangle', f, f, 0.3, 0.16, 0.3 + i * 0.16); }); }
+  };
+
+  // ---- Game and effect state -------------------------------------------------
+  var canvas = document.getElementById('game'), ctx = canvas.getContext('2d');
+  var W = 960, H = 540;
+  // The arena is a circle so every direction gives the same warning: a fly
+  // appears at SPAWN_R and lands at RING_R, and how far it still has to go
+  // always means the same amount of time.
+  var CX = 480, CY = 272, RING_R = 58, SPAWN_R = 258;
+
+  var game = null, S = { t: 0, mode: 'ready' };
+  var clock = 0;                       // game clock fed to the core, ms
+  var lastFrame = performance.now();
+  var fx = {
+    flash: 0, flashColor: '#fff',      // full-screen flash strength, 0..1
+    shake: 0,                          // current shake strength in pixels
+    sparks: [],                        // {x,y,vx,vy,life,color}
+    popups: [],                        // floating words: {text, y, life, color}
+    patternName: '', patternShow: 0,   // label of the current pattern and its fade
+    feintsDone: {},                    // fake-out ids whose turn-back sound has played
+    hurt: 0,                           // 1 when hit, decays to 0
+    endedAt: 0                         // real time the run ended (restart guard)
+  };
+  var logEl = document.getElementById('log');
+
+  function popup(text, color) { fx.popups.push({ text: text, y: 0, life: 1, color: color }); }
+
+  function onEvent(name, d) {
+    if (name === 'start') reportEvent('start', d);
+    else if (name === 'wave') reportEvent('wave', d);
+    else if (name === 'parryStart') reportEvent('press', d);
+    else if (name === 'pattern') { fx.patternName = d.name; fx.patternShow = 1; }
+    else if (name === 'parried') {
+      reportEvent('catch', { offsetMs: d.offsetMs });
+      sfx.parry(d.caught);
+      // The fly is knocked straight back the way it came.
+      var c = Math.cos(d.angle), s = Math.sin(d.angle);
+      fx.sparks.push({ x: CX + c * RING_R, y: CY + s * RING_R, vx: c * 520, vy: s * 520, life: 1, color: d.kind === 'straggler' ? '#ffd84d' : '#ff8a5c' });
+    }
+    else if (name === 'clear') {
+      reportEvent('parry', d);
+      sfx.clear(d.caught);
+      if (d.caught >= 2) popup('\u00d7' + d.caught + (d.bonus ? '  +' + d.bonus : ''), '#ffd84d');
+      if (d.caught >= 3 && !cfg.reduceShake) { fx.flash = 0.18; fx.flashColor = '#ffffff'; }
+    }
+    else if (name === 'whiff') { reportEvent('whiff', d); sfx.whiff(); popup('Empty press', '#8a91a6'); }
+    else if (name === 'locked') sfx.locked();
+    else if (name === 'absorbed') sfx.absorb();
+    else if (name === 'hit') {
+      reportEvent('hit', d);
+      sfx.hit(); fx.hurt = 1;
+      fx.flash = cfg.reduceShake ? 0.12 : 0.35; fx.flashColor = '#ff4d4d';
+      fx.shake = cfg.reduceShake ? 0 : 12;
+      if (S.rules === 'health' && d.health > 0) popup('Hit', '#ff6b6b');
+    }
+    else if (name === 'gameOver') {
+      reportEvent('gameOver', d);
+      sfx.over(); fx.endedAt = performance.now();
+      lastResult = d;
+      var li = document.createElement('li');
+      li.textContent = (d.rules === 'ko' ? 'One hit' : 'Health') + ', ' + (d.arrival === 'pattern' ? 'patterns' : 'random') +
+        ': ' + d.waves + ' waves in ' + (d.timeMs / 1000).toFixed(1) + ' s, ' + d.parried + ' parried, biggest single press ' + d.bestClear +
+        (d.rules === 'health' ? ', score ' + d.score + ', best combo ' + d.bestCombo : '') +
+        ', ' + d.whiffs + ' empty presses';
+      logEl.insertBefore(li, logEl.firstChild);
+      while (logEl.children.length > 6) logEl.removeChild(logEl.lastChild);
+      saveCfg();
+    }
+  }
+
+  /** Throws away the current run and shows the start screen. */
+  function newGame() {
+    // The old game's state still owns its rules and pattern if a mode
+    // button has already changed the selection for the next run.
+    if (S?.mode === 'playing') reportEvent('restart');
+    game = SwarmParry.createGame(cfg, { rules: choice.rules, arrival: choice.arrival, onEvent: onEvent });
+    S = game.state;
+    clock = 0; lastFrame = performance.now();
+    fx.sparks.length = 0; fx.popups.length = 0; fx.flash = 0; fx.shake = 0; fx.hurt = 0; fx.patternName = ''; fx.feintsDone = {};
+  }
+
+  /** The one button: starts a run, parries, or starts again after the end. */
+  function action() {
+    ensureAudio();
+    var now = performance.now();
+    if (S.mode === 'playing') {
+      // Add the time since the last drawn frame, so the press is judged at
+      // the moment it happened and not rounded back to that frame. The 100
+      // ms cap matches the frame loop, which pauses the clock when the tab
+      // was in the background.
+      game.press(clock + Math.min(100, now - lastFrame));
+      return;
+    }
+    // Short guard after the end so the press that was meant as a parry does
+    // not instantly start the next run.
+    if (S.mode === 'over' && now - fx.endedAt < 700) return;
+    if (S.mode === 'over') newGame();
+    lastFrame = now; clock = 0;
+    game.start();
+  }
+
+  function setMuted(m) {
+    muted = m;
+    document.getElementById('mute').textContent = muted ? 'Unmute (M)' : 'Mute (M)';
+  }
+
+  // ---- Input -----------------------------------------------------------------
+  window.addEventListener('keydown', function (e) {
+    var tag = e.target && e.target.tagName;
+    if (tag === 'TEXTAREA') return;
+    if (e.code === 'Space') {
+      e.preventDefault();               // stop the page from scrolling
+      if (!e.repeat) action();          // holding the key must not mash for you
+    } else if (e.code === 'KeyR') { newGame(); }
+    else if (e.code === 'KeyM') { setMuted(!muted); }
+  });
+  // pointerdown, not click: click fires on release, which would add the
+  // length of the tap to every parry.
+  canvas.addEventListener('pointerdown', function (e) { e.preventDefault(); action(); });
+  document.getElementById('restart').addEventListener('click', function () { newGame(); this.blur(); });
+  document.getElementById('mute').addEventListener('click', function () { ensureAudio(); setMuted(!muted); this.blur(); });
+  document.getElementById('reset').addEventListener('click', function () {
+    Object.keys(DEFAULTS).forEach(function (k) { cfg[k] = DEFAULTS[k]; });
+    buildPanel(); this.blur();
+  });
+
+  // ---- Drawing ---------------------------------------------------------------
+  function fitCanvas() {
+    // Draw at the screen's real pixel density so shapes stay sharp, while
+    // all game coordinates stay in the fixed 960 x 540 space.
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.width = W * dpr; canvas.height = H * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function ellipse(cx, cy, rx, ry, rot) { ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, rot || 0, 0, Math.PI * 2); }
+
+  /** Distance from the centre for something landing at time `at`. */
+  function radiusFor(at) {
+    var k = (at - S.t) / cfg.travelMs;
+    return RING_R + k * (SPAWN_R - RING_R);
+  }
+
+  function drawArena() {
+    // Pond and lily pad: plain discs.
+    ctx.fillStyle = '#10202b'; ctx.beginPath(); ctx.arc(CX, CY, SPAWN_R + 6, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#1d3444'; ctx.lineWidth = 1;
+    [0.33, 0.66, 1].forEach(function (k) {
+      // Faint distance rings: each is one third of the warning time.
+      ctx.beginPath(); ctx.arc(CX, CY, RING_R + k * (SPAWN_R - RING_R), 0, Math.PI * 2); ctx.stroke();
+    });
+    ctx.fillStyle = '#1f5a3a'; ctx.beginPath(); ctx.arc(CX, CY, RING_R - 8, 0, Math.PI * 2); ctx.fill();
+  }
+
+  function drawWaveArcs() {
+    if (!cfg.showWaveArcs) return;
+    Object.keys(S.wavesOpen).forEach(function (k) {
+      var w = S.wavesOpen[k], r = radiusFor(w.at);
+      if (r < RING_R || r > SPAWN_R) return;
+      // Fades in as it approaches so far-off groups do not clutter the view.
+      ctx.globalAlpha = 0.15 + 0.5 * (1 - (r - RING_R) / (SPAWN_R - RING_R));
+      ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(CX, CY, r, w.base - w.arc / 2 - 0.12, w.base + w.arc / 2 + 0.12); ctx.stroke();
+      ctx.globalAlpha = 1;
+    });
+  }
+
+  /** One attacker at (x, y), facing along `angle`. `id` offsets the wing flutter. */
+  function drawOne(a, x, y) {
+    if (a.kind === 'straggler') {
+      // Straggler: yellow triangle pointing at the frog. A different shape
+      // as well as a different colour, so it reads without colour vision.
+      ctx.save(); ctx.translate(x, y); ctx.rotate(a.angle + Math.PI);
+      ctx.fillStyle = '#ffd84d'; ctx.beginPath(); ctx.moveTo(11, 0); ctx.lineTo(-8, 8); ctx.lineTo(-8, -8); ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#14161f'; ctx.lineWidth = 1.5; ctx.stroke();
+      ctx.restore();
+    } else {
+      // Fly: round body and two pale wings that flutter.
+      var flap = Math.sin(S.t / 28 + a.id) * 0.5;
+      ctx.fillStyle = 'rgba(220,235,255,0.75)';
+      ellipse(x - Math.sin(a.angle) * 6, y + Math.cos(a.angle) * 6, 7, 3.5, a.angle + flap); ctx.fill();
+      ellipse(x + Math.sin(a.angle) * 6, y - Math.cos(a.angle) * 6, 7, 3.5, a.angle - flap); ctx.fill();
+      ctx.fillStyle = '#ff8a5c'; ctx.beginPath(); ctx.arc(x, y, 6.5, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#14161f'; ctx.lineWidth = 1.5; ctx.stroke();
+    }
+  }
+
+  function drawAttackers() {
+    S.attackers.forEach(function (a) {
+      var k = (a.at - S.t) / cfg.travelMs;
+      if (k > 1) return;
+      // Once landed and waiting in its grace, it sits just inside the ring.
+      var r = Math.max(RING_R - 7, radiusFor(a.at));
+      ctx.globalAlpha = clamp01((1 - k) / 0.12);      // quick fade-in at the edge
+      drawOne(a, CX + Math.cos(a.angle) * r, CY + Math.sin(a.angle) * r);
+      ctx.globalAlpha = 1;
+    });
+    // Fake-outs look exactly like real flies on the way in; that is the
+    // trick. At feintStopMs before landing they stop and dart back out three
+    // times as fast as they came, so the bluff is obvious once it happens.
+    S.feints.forEach(function (a) {
+      var k = (a.at - S.t) / cfg.travelMs;
+      if (k > 1) return;
+      var stopAt = a.at - cfg.feintStopMs, r;
+      if (S.t < stopAt) r = radiusFor(a.at);
+      else {
+        var stopR = RING_R + (cfg.feintStopMs / cfg.travelMs) * (SPAWN_R - RING_R);
+        r = stopR + (S.t - stopAt) / cfg.travelMs * (SPAWN_R - RING_R) * 3;
+        if (!fx.feintsDone[a.id]) { fx.feintsDone[a.id] = true; sfx.feint(); }
+      }
+      if (r > SPAWN_R) return;
+      ctx.globalAlpha = Math.min(clamp01((1 - k) / 0.12), clamp01((SPAWN_R - r) / 30));
+      drawOne(a, CX + Math.cos(a.angle) * r, CY + Math.sin(a.angle) * r);
+      ctx.globalAlpha = 1;
+    });
+  }
+
+  /**
+   * The parry ring shows the button's three states with three line styles,
+   * not just three colours: thick solid white while the window is live, thin
+   * dashed grey while the frog is recovering, plain blue when ready.
+   */
+  function drawRing() {
+    var p = S.press, playing = S.mode === 'playing';
+    var active = playing && p && p.open;
+    var locked = playing && !active && S.t < S.lockedUntil;
+    ctx.beginPath(); ctx.arc(CX, CY, RING_R + (active ? 3 : 0), 0, Math.PI * 2);
+    if (active) { ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 8; ctx.setLineDash([]); }
+    else if (locked) { ctx.strokeStyle = '#6b7388'; ctx.lineWidth = 3; ctx.setLineDash([6, 9]); }
+    else { ctx.strokeStyle = '#6fa8ff'; ctx.lineWidth = 4; ctx.setLineDash([]); }
+    ctx.stroke(); ctx.setLineDash([]);
+  }
+
+  /**
+   * The frog, seen from the front on its lily pad. Plain ellipses and
+   * circles made for this file; it does not copy the team's concept
+   * picture. Whether the hero is a frog at all is still a team vote.
+   */
+  function drawFrog() {
+    var shielded = S.mode === 'playing' && S.t < S.shieldUntil;
+    // Blinks while the after-hit safe time is running.
+    if (shielded && Math.floor(S.t / 70) % 2 === 0) ctx.globalAlpha = 0.45;
+    var y = CY + 6 + fx.hurt * 4;
+    ctx.fillStyle = '#3f9b4a';
+    ellipse(CX - 16, y + 20, 12, 6); ctx.fill();
+    ellipse(CX + 16, y + 20, 12, 6); ctx.fill();
+    ctx.fillStyle = fx.hurt > 0.5 ? '#c96a5a' : '#5fc866';
+    ellipse(CX, y, 25, 24); ctx.fill();
+    ctx.fillStyle = '#d9f2c4';
+    ellipse(CX, y + 7, 16, 15); ctx.fill();
+    [-11, 11].forEach(function (dx) {
+      ctx.fillStyle = fx.hurt > 0.5 ? '#c96a5a' : '#5fc866'; ctx.beginPath(); ctx.arc(CX + dx, y - 24, 9, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(CX + dx, y - 25, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#14161f'; ctx.beginPath(); ctx.arc(CX + dx, y - 25, 2.8, 0, Math.PI * 2); ctx.fill();
+    });
+    ctx.strokeStyle = '#2f7a3a'; ctx.lineWidth = 2.5; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(CX - 10, y - 9); ctx.quadraticCurveTo(CX, y - 4, CX + 10, y - 9); ctx.stroke();
+    ctx.globalAlpha = 1;
+  }
+
+  function drawHud() {
+    ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+    var x = 22, y = 40;
+    function line(label, value, big) {
+      ctx.fillStyle = '#aab1c4'; ctx.font = '13px system-ui, sans-serif'; ctx.fillText(label, x, y);
+      ctx.fillStyle = '#e8ecf4'; ctx.font = (big ? '600 26px' : '600 19px') + ' system-ui, sans-serif';
+      ctx.fillText(value, x, y + (big ? 28 : 22));
+      y += big ? 52 : 46;
+    }
+    if (S.rules === 'health') {
+      // Health as countable blocks plus a number.
+      ctx.fillStyle = '#aab1c4'; ctx.font = '13px system-ui, sans-serif';
+      ctx.fillText('Health ' + Math.max(0, S.health) + ' / ' + S.maxHealth, x, y);
+      for (var i = 0; i < S.maxHealth; i++) {
+        ctx.beginPath(); ctx.rect(x + i * 19, y + 8, 14, 14);
+        ctx.lineWidth = 2; ctx.strokeStyle = '#5fc866'; ctx.stroke();
+        if (i < S.health) { ctx.fillStyle = '#5fc866'; ctx.fill(); }
+      }
+      y += 48;
+      line('Score', String(S.score), true);
+      var mult = 1 + Math.floor(S.combo / Math.max(1, cfg.comboStep));
+      line('Combo', S.combo + '   \u00d7' + mult);
+    } else {
+      line('One hit ends it', 'Survive', false);
+    }
+    line('Waves', String(S.waves));
+    line('Time', (S.t / 1000).toFixed(1) + ' s');
+
+    // Right side: how fast it is going right now.
+    ctx.textAlign = 'right';
+    x = W - 22; y = 40;
+    if (game && S.mode !== 'ready') {
+      if (S.arrival === 'pattern') {
+        line('Quick gap', (game.info.unitMs / 1000).toFixed(2) + ' s');
+        if (cfg.showPatternName && fx.patternName) {
+          // The name is the learning aid: after a few runs the shape should
+          // be recognisable without it, which the checkbox lets you test.
+          ctx.globalAlpha = 0.45 + 0.55 * fx.patternShow;
+          line('Pattern', fx.patternName);
+          ctx.globalAlpha = 1;
+        }
+      } else line('Gap', (game.info.gapMs / 1000).toFixed(2) + ' s');
+    }
+  }
+
+  function drawOverlay() {
+    if (S.mode === 'playing') return;
+    ctx.fillStyle = 'rgba(13,15,22,0.72)'; ctx.fillRect(0, 0, W, H);
+    ctx.textAlign = 'center'; ctx.fillStyle = '#e8ecf4';
+    if (S.mode === 'ready') {
+      ctx.font = '600 30px system-ui, sans-serif';
+      ctx.fillText('Press Space, click or tap to start', W / 2, 236);
+      ctx.font = '17px system-ui, sans-serif'; ctx.fillStyle = '#c9d0e2';
+      ctx.fillText('Parry as a group reaches the ring. One press catches everything inside its window.', W / 2, 276);
+      ctx.fillText('An empty press leaves you open, so wait for them.', W / 2, 302);
+    } else {
+      ctx.font = '600 34px system-ui, sans-serif';
+      ctx.fillText(S.rules === 'ko' ? 'Caught!' : 'Out of health', W / 2, 214);
+      ctx.font = '19px system-ui, sans-serif'; ctx.fillStyle = '#c9d0e2';
+      var r = lastResult || game.summary();
+      ctx.fillText(r.waves + ' waves in ' + (r.timeMs / 1000).toFixed(1) + ' s.  ' + r.parried + ' parried, biggest single press \u00d7' + r.bestClear + '.', W / 2, 256);
+      if (S.rules === 'health') ctx.fillText('Score ' + r.score + '.  Best combo ' + r.bestCombo + '.', W / 2, 286);
+      ctx.fillStyle = '#ffd84d';
+      ctx.fillText('Press Space, click or tap to play again', W / 2, 332);
+    }
+  }
+
+  function draw(dt) {
+    // Effects decay in real time so they look the same at any frame rate.
+    var k = dt / 1000;
+    fx.flash = Math.max(0, fx.flash - k * 2.5);
+    fx.shake = Math.max(0, fx.shake - k * 40);
+    fx.patternShow = Math.max(0, fx.patternShow - k * 0.45);
+    fx.hurt = Math.max(0, fx.hurt - k * 3);
+
+    ctx.clearRect(0, 0, W, H);
+    ctx.save();
+    if (fx.shake > 0) ctx.translate((Math.random() - 0.5) * fx.shake, (Math.random() - 0.5) * fx.shake);
+    drawArena();
+    drawWaveArcs();
+    drawRing();
+    drawFrog();
+    drawAttackers();
+
+    fx.sparks = fx.sparks.filter(function (p) {
+      p.life -= k * 2.8; p.x += p.vx * k; p.y += p.vy * k;
+      if (p.life <= 0) return false;
+      ctx.globalAlpha = p.life; ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 5 * p.life + 1, 0, Math.PI * 2); ctx.fill();
+      ctx.globalAlpha = 1;
+      return true;
+    });
+    ctx.textAlign = 'center';
+    fx.popups = fx.popups.filter(function (p) {
+      p.life -= k * 1.3; p.y -= k * 45;
+      if (p.life <= 0) return false;
+      ctx.globalAlpha = clamp01(p.life * 1.5); ctx.fillStyle = p.color;
+      ctx.font = '600 24px system-ui, sans-serif';
+      ctx.fillText(p.text, CX, CY - RING_R - 22 + p.y);
+      ctx.globalAlpha = 1;
+      return true;
+    });
+    ctx.restore();
+
+    if (fx.flash > 0) { ctx.globalAlpha = fx.flash; ctx.fillStyle = fx.flashColor; ctx.fillRect(0, 0, W, H); ctx.globalAlpha = 1; }
+    drawHud();
+    drawOverlay();
+  }
+
+  function frame(now) {
+    // Cap the step at 100 ms: if the tab was in the background the game
+    // pauses instead of dumping several seconds of flies on the player.
+    var dt = Math.min(100, now - lastFrame);
+    lastFrame = now;
+    if (S.mode === 'playing') { clock += dt; game.advance(clock); }
+    draw(dt);
+    requestAnimationFrame(frame);
+  }
+
+  // ---- Boot ------------------------------------------------------------------
+  buildSwitch('rulesBar', 'rules');
+  buildSwitch('arrivalBar', 'arrival');
+  showChoice();
+  buildPanel();
+  fitCanvas();
+  window.addEventListener('resize', fitCanvas);
+  newGame();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
