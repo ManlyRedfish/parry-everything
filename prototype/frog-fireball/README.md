@@ -52,4 +52,4 @@ node prototype/sword-parry/test-timing.mjs prototype/frog-fireball/index.html
 
 - The frog and the caster are plain shapes drawn in code for this file. They do not use or trace the team's concept picture, whose source and rights have not been confirmed.
 - Sounds are synthesised with the Web Audio API. No external assets.
-- Written with Claude Code (Anthropic) at Eric's request.
+- Written with Claude Code (Anthropic).

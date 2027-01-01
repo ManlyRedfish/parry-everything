@@ -59,4 +59,4 @@ Same shape as the other prototypes: window event `parry-prototype-event`, and `w
 ## Assets and AI disclosure
 
 - No external assets. Shapes are drawn in code; sound and music are synthesised and the tune is original. Nothing to license.
-- Written with Claude Code (Anthropic) at Eric's request.
+- Written with Claude Code (Anthropic).

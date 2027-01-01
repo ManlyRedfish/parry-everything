@@ -1,7 +1,7 @@
 # Act I, the Pond (throwaway prototype)
 
-A one-button browser test of Jimmy's idea (Discord, 2027-01-01): "some levels between bosses to
-introduce new pattern types". It is one act of the five-act idea, built as a small map with three
+A one-button browser test of a teammate's idea: levels between bosses that each
+introduce a new pattern type. It is one act of the five-act idea, built as a small map with three
 short levels and a boss.
 
 - **The map:** a path of lily pads across a pond. The frog hops from pad to pad. Cleared levels can be
@@ -13,7 +13,7 @@ short levels and a boss.
   like the stones. Then the duck dives on you, and that one must be parried.
 
 Each level repeats its pattern three times, a little faster each time. Narrator lines are on-screen
-text standing in for the voiced narrator Jimmy has in mind.
+text standing in for a possible voiced narrator.
 
 Nothing here is a team decision. The duck, the bugs, the numbers and the look are placeholders.
 

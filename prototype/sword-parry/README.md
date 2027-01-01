@@ -56,4 +56,4 @@ This needs only Node 18 or newer. It replays scripted presses at 20 to 240 frame
 ## Assets and AI disclosure
 
 - No external assets. Shapes are drawn in code and sounds are synthesised with the Web Audio API, so there is nothing to license.
-- Written with Claude Code (Anthropic) at Eric's request. Record this with the jam's AI tool disclosure if any of it survives into the real game.
+- Written with Claude Code (Anthropic). Record this with the jam's AI tool disclosure if any of it survives into the real game.

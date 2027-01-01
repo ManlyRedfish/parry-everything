@@ -53,4 +53,4 @@ Checked by machine only: the timing tests, and a headless browser run through al
 
 ## Assets and AI disclosure
 
-No outside art, fonts, sound or libraries. All shapes are drawn in code and all sounds are synthesised in code. Written with Claude (Anthropic) at Eric's request.
+No outside art, fonts, sound or libraries. All shapes are drawn in code and all sounds are synthesised in code. Written with Claude (Anthropic).

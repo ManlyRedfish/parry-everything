@@ -1,6 +1,6 @@
 # Rhythm parry prototype (throwaway)
 
-A one-file browser toy for one question: **do attacks that land on a musical beat feel better than visual timing alone?** Jimmy first pitched the game as a "rhythm parry game", and `docs/GAME_DESIGN.md` section 4 (issue #13) lists three audio directions. This lets the team feel them before voting.
+A one-file browser toy for one question: **do attacks that land on a musical beat feel better than visual timing alone?** The game was first pitched as a rhythm parry game, and `docs/GAME_DESIGN.md` section 4 (issue #13) lists three audio directions. This lets the team feel them before voting.
 
 **This is not the game and decides nothing.** It does not choose an audio direction or an engine. Delete the folder once it has served its purpose.
 
@@ -71,4 +71,4 @@ Not covered by automated checks: how the music sounds and how the timing feels o
 ## Assets and AI disclosure
 
 - No external assets. Shapes are drawn in code. The backing beat and all effects are synthesised with the Web Audio API from a pattern written for this prototype, so there is nothing to license.
-- Written with Claude Code (Anthropic) at Eric's request. Record this with the jam's AI tool disclosure if any of it survives into the real game.
+- Written with Claude Code (Anthropic). Record this with the jam's AI tool disclosure if any of it survives into the real game.

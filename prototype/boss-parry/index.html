@@ -4,26 +4,26 @@
 <meta charset="utf-8">
 <meta name="robots" content="noindex">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Themed boss parry (throwaway test of Soc's structure)</title>
+<title>Themed boss parry (throwaway structure test)</title>
 <meta name="claude:search" content="A short one-button browser game prototype. A small frog with a shield parries two themed bosses: a necromancer who sends dancing skeletons, big ghosts, huge zombies and then his own spells, and a projectile boss who sends wimpy arrows, cowboys, a machine gun and a battleship. There is a gear pick between the two bosses. A structure test for a game jam idea.">
 <!--
   THROWAWAY PROTOTYPE. Not the game, not an engine choice, not art direction.
 
-  Question this file exists to answer: does Soc's structure work? Instead of
+  Question this file exists to answer: does a teammate's structure work? Instead of
   one long escalation (sword up to the moon), the run is CLUSTERED into themed
   bosses. Each boss escalates inside its own theme over four phases, then
   there is a beat, then the next boss arrives:
 
     Boss 1, a necromancer: dancing skeletons, big ghosts, huge zombies, then
             he casts at you himself.
-    beat:   pick one piece of gear (this part is Jimmy's idea: simple upgrades
+    beat:   pick one piece of gear (this part is a teammate's idea: simple upgrades
             that show on the character, and a skilled player can skip them).
     Boss 2, a projectile boss: wimpy arrows, cowboys, a machine gun, a
             battleship.
 
   Each phase repeats one short named pattern three times, a little faster
-  each time. That is Jimmy's "rhythm with increased pacing and patterns, not
-  to the beat of a song": you learn the pattern, then it tightens.
+  each time. The idea is learnable patterns rather than
+  matching a song: you learn the pattern, then it tightens.
 
   None of this is a team decision. Names, numbers, gear and look are all
   placeholders.
@@ -139,7 +139,7 @@
   /**
    * Gear offered in the beat between bosses. Each one changes exactly one
    * number so players can feel what it does, and each one is drawn on the
-   * frog by the shell. They follow Jimmy's description: upgrades give
+   * frog by the shell. They follow a teammate's idea: upgrades give
    * breathing room, they do not replace timing. "none" is a real choice so
    * the "a skilled player can win undergeared" claim can be tested.
    *
@@ -227,8 +227,8 @@
   /*
    * The eight phases. `boss` groups them; `gearAfter` stops the run for the
    * gear pick once the phase is cleared. `name` is the escalation step in
-   * Soc's words, `pattern` is what the player is meant to learn, and `line`
-   * is narrator text (Jimmy plans a voiced narrator; text stands in for it).
+   * a teammate's words, `pattern` is what the player is meant to learn, and `line`
+   * is narrator text (a voiced narrator was suggested; text stands in for it).
    *
    * `finisher: true` means a miss fails the phase no matter how many hearts
    * are left, so a boss can never be beaten with its big moment going wrong.
@@ -283,7 +283,7 @@
 
   var BOSSES = [
     { name: 'THE NECROMANCER', note: 'Boss 1' },
-    // Soc has not named this one, so the placeholder says so on screen.
+    // This one has no name yet, so the placeholder says so on screen.
     { name: 'THE PROJECTILE GUY', note: 'Boss 2 (name pending)' }
   ];
 
@@ -964,7 +964,7 @@
 
   /**
    * The hero: a frog with a small round shield, built from ovals. Gear is
-   * drawn on it because Jimmy asked for upgrades that are visible on the
+   * drawn on it because a teammate asked for upgrades that are visible on the
    * character: a helmet, a bigger shield, or gold gloves.
    */
   function drawFrog() {
@@ -1325,7 +1325,7 @@
     space();
     if (s.mode === 'title') {
       text('PARRY THE BOSSES', W / 2, 150, 54, '#fff');
-      text("Throwaway test of Soc's structure: themed bosses, a beat, then the next one.", W / 2, 192, 19, '#e8ecf5');
+      text("Throwaway structure test: themed bosses, a beat, then the next one.", W / 2, 192, 19, '#e8ecf5');
       text('A necromancer, a gear pick, then a guy with a lot of projectiles.', W / 2, 220, 17, '#cfd4e0', 'center', '500');
       text('Press SPACE, click or tap to start', W / 2, 280, 26, '#fff2a8');
       return;
@@ -1376,7 +1376,7 @@
       ctx.globalAlpha = 1;
     });
 
-    // Narrator line. Jimmy plans a voiced narrator; this is where it would
+    // Narrator line. A voiced narrator was suggested; this is where it would
     // speak. Shown as a caption so the idea can be judged without audio.
     if (narrator.life > 0 && s.mode !== 'failed') {
       ctx.globalAlpha = clamp01(narrator.life * 4);

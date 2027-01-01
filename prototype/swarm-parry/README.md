@@ -75,4 +75,4 @@ window.parryPrototypeTrack = function (detail) { /* ... */ };
 ## Assets and AI disclosure
 
 - No external assets. All shapes are drawn in code and all sounds are synthesised with the Web Audio API, so there is nothing to license. The frog is made of plain ellipses for this file and does not copy the team's concept picture.
-- Written with Claude Code (Anthropic) at Eric's request. Record this with the jam's AI tool disclosure if any of it survives into the real game.
+- Written with Claude Code (Anthropic). Record this with the jam's AI tool disclosure if any of it survives into the real game.

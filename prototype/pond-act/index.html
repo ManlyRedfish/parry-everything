@@ -9,8 +9,8 @@
 <!--
   THROWAWAY PROTOTYPE. Not the game, not an engine choice, not art direction.
 
-  Question this file exists to answer: does Jimmy's idea work? He suggested
-  "some levels between bosses to introduce new pattern types". So this is one
+  Question this file exists to answer: does a teammate's idea work? The idea is
+  levels between bosses that introduce new pattern types. So this is one
   act of the five-act idea, the first one, built as:
 
     a small map:  a path of lily pads across a pond that the frog hops along.
@@ -189,8 +189,8 @@
   /*
    * The act: three levels and a boss. `name` is what the player fights,
    * `teaches` is the one idea the level exists for (shown on the map),
-   * `pattern` is the rhythm in words, and `line` is narrator text (Jimmy
-   * plans a voiced narrator; text stands in for it).
+   * `pattern` is the rhythm in words, and `line` is narrator text (a
+   * voiced narrator was suggested; text stands in for it).
    *
    * Levels 1 to 3 each use a single kind so the player meets one idea at a
    * time. The boss is the only stage that mixes kinds, and it uses exactly
@@ -1146,7 +1146,7 @@
   }
 
   function drawNarrator() {
-    // Jimmy plans a voiced narrator; this is where it would speak. Shown as
+    // A voiced narrator was suggested; this is where it would speak. Shown as
     // a caption so the idea can be judged without audio.
     if (narrator.life > 0 && s.mode !== 'failed') {
       ctx.globalAlpha = clamp01(narrator.life * 4);

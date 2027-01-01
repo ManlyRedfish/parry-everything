@@ -61,4 +61,4 @@ Things that worked, and things that went wrong on the way:
 ## Assets and AI disclosure
 
 - No external assets. Shapes are drawn in code and sounds are generated in code at startup, so there is nothing to license.
-- Written with Claude Code (Anthropic) at Eric's request. Record this with the jam's AI tool disclosure if any of it survives into the real game.
+- Written with Claude Code (Anthropic). Record this with the jam's AI tool disclosure if any of it survives into the real game.

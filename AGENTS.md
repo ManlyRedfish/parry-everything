@@ -13,7 +13,7 @@ Keep the first playable slice small. Prioritize responsive timing, readable tele
 - Read `KICKOFF.md` for historical discussion and proposed decisions if present.
 - Check GitHub Issues and Projects for current assignments and acceptance criteria.
 - Preserve existing work and inspect `git status` before editing.
-- No engine or runnable game has been established yet. Follow the actual project files as they are added.
+- There is no main game yet. The Godot project in the top folder and everything in `prototype/` are equal prototypes, and the engine is not decided. Do not treat any of them as the final game.
 
 ## Development
 

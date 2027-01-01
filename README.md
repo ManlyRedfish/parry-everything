@@ -1,3 +1,27 @@
+# Parry Everything
+
+A one-button action game about parrying increasingly absurd attacks, made by a small team for the 2027 AI Game Jam. It is due January 28, 2027, 11:59 PM CT.
+
+**We are still prototyping.** There are ten small prototypes, all equal, and none of them is the final game. The engine, art style, story and size are not decided.
+
+- **Play them all:** https://parry.manlyredfish.com/
+- **See the ideas and open questions:** [game map](https://claude.ai/artifact/GartZUrs2jMNRFXiRWAqHq)
+- **Find something to do:** [task board](https://github.com/users/ManlyRedfish/projects/2)
+- **Read the proposal:** [design document](docs/GAME_DESIGN.md)
+
+## What is in this repository
+
+| Where | What |
+|---|---|
+| Top folder | Frog Parries the Universe 0.1, a Godot prototype. Its guide is below. |
+| `prototype/` | The other prototypes, one folder each, and the code for the site that hosts them |
+| `docs/` | The design proposal and the decision log |
+| `AGENTS.md` | Rules for anyone, or any AI tool, changing the code |
+
+Goblin training is a changed copy of 0.1. Its source is in [pull request 28](https://github.com/ManlyRedfish/parry-everything/pull/28).
+
+---
+
 # Frog Parries the Universe — Version 0.1
 
 An editable Godot 4 prototype of the first act, The Pond. The frog knight begins with a battered shield and torn tunic and fights everything by parrying incoming attacks. Four encounters teach distinct patterns, then the Goblin King combines them.

@@ -1,17 +1,17 @@
 # Themed boss parry (throwaway prototype)
 
-A one-button browser test of Soc's structure idea (Discord, 2027-01-01): instead of one long
+A one-button browser test of a teammate's structure idea: instead of one long
 escalation, cluster it into themed bosses, with a beat between them.
 
 - **Boss 1, a necromancer:** dancing skeletons, big ghosts, huge zombies, then he casts at you himself.
-- **A beat:** pick one piece of gear. This part follows Jimmy's idea of simple upgrades that show on the
+- **A beat:** pick one piece of gear. This part follows a teammate's idea of simple upgrades that show on the
   character: helmet (+2 hearts), big shield (parry window 160 to 220 ms), quick gloves (lockout after a
   bad press 350 to 120 ms), or nothing.
 - **Boss 2, a projectile boss (not named yet):** wimpy arrows, cowboys, a machine gun, a battleship.
 
-Each phase repeats one short named pattern three times, a little faster each time, which is Jimmy's
-"rhythm with increased pacing and patterns, not to the beat of a song". Narrator lines are on-screen
-text standing in for the voiced narrator Jimmy has in mind.
+Each phase repeats one short named pattern three times, a little faster each time: a learnable
+pattern that tightens, without matching a song. Narrator lines are on-screen
+text standing in for a possible voiced narrator.
 
 Nothing here is a team decision. Bosses, patterns, gear, numbers and look are placeholders.
 
