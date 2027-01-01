@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 
 const source = new URL('../', import.meta.url);
 const assets = new URL('../../.cloudflare/parry-assets/', import.meta.url);
@@ -11,8 +11,11 @@ for (const path of ['index.html', 'telemetry/session.js', ...games.map(game => g
   await copyFile(new URL(path, source), output);
 }
 
+// The goblin training test is a Godot export, so every file in its folder is public.
+await cp(new URL('goblin-training/', source), new URL('prototype/goblin-training/', assets), { recursive: true });
+
 // Use the same landing page on the bare hostname while keeping its original
 // relative links working on GitHub Pages and under /prototype/.
 const landing = await readFile(new URL('index.html', source), 'utf8');
-const gameLink = new RegExp('href="(' + games.join('|') + ')/"', 'g');
+const gameLink = new RegExp('href="(' + [...games, 'goblin-training'].join('|') + ')/"', 'g');
 await writeFile(new URL('index.html', assets), landing.replace(gameLink, 'href="./prototype/$1/"'));
