@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="robots" content="noindex">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Parry up to the moon (throwaway escalation test)</title>
 <meta name="claude:search" content="A short one-button browser game prototype. A small frog with a shield parries a sword, then arrows, then a giant, then the falling moon, pressing space or tapping just before each attack lands. Simple flat shapes, four stages with a stage jump, restart and a watch mode. A timing and parry test for a game jam idea.">
@@ -37,6 +38,7 @@
 </head>
 <body>
 <main>
+  <p class="note">This prototype records anonymous gameplay stats</p>
   <canvas id="c" width="960" height="540" aria-label="Game area. Press space, click or tap to parry."></canvas>
   <div class="row">
     <button id="restart" title="R">Restart run</button>
@@ -60,6 +62,7 @@
   </p>
 </main>
 
+<script src="../telemetry/session.js"></script>
 <script>
 /* ==========================================================================
  * CORE: timing rules and stage scripts. No DOM, no canvas, no audio.
@@ -375,8 +378,13 @@
       }
       s.pressAt = when;
       s.lockedUntil = when + cfg.parryActiveMs + cfg.parryCooldownMs;
-      emit('parryStart', {});
       var a = s.attacks[s.next];
+      var previous = s.attacks[s.next - 1];
+      // During windup use the next attack's scheduled impact. Immediately
+      // after an un-parried hit, use its impact until a new windup begins.
+      var offset = a && when >= a.start ? when - a.at : null;
+      if (offset === null && previous?.outcome === 'hit' && when - previous.at <= 400) offset = when - previous.at;
+      emit('parryStart', { offset: offset });
       if (a && a.graced && covers(a)) resolveParry(a);
       return true;
     }
@@ -433,6 +441,9 @@
   var opt = { ring: true, shake: true, auto: false, muted: false };
   var run = MP.createRun(CFG, { onEvent: onEvent });
   var s = run.state;
+  var telemetry = window.createParryTelemetry?.('moon-parry', '1.0.0', function () {
+    return { showTimingRing: opt.ring, shakeEnabled: opt.shake, muted: opt.muted, stage: s.stage + 1 };
+  }, { defer: true });
 
   var cam = { zoom: 2, ax: 250, ay: 440 };
   var skyPos = 0;               // fractional stage index the sky has reached
@@ -551,6 +562,12 @@
   function popup(text, color, size) { fx.popups.push({ text: text, color: color, size: size || 26, life: 1 }); }
 
   function onEvent(name, d) {
+    try {
+      if (opt.auto) telemetry?.discard();
+      else if (name === 'failed') telemetry?.finish();
+      else if (name === 'stage') telemetry?.event('settings');
+      else telemetry?.event(name, d);
+    } catch (e) {}
     var p = d.attack ? POWER[d.attack.kind] : 1, f = frogScreen();
     if (name === 'stage') {
       fx.popups.length = 0; decoArrows.length = 0; sfx.stage();
@@ -583,20 +600,30 @@
   }
 
   /* ---------------------------- input ---------------------------------- */
+  // A human restart or retry begins a new session. A run that switched to
+  // Watch mode stays discarded even if Watch mode is subsequently unchecked.
+  function startTrackedStage(index, fresh) {
+    try { telemetry?.finish(); } catch (e) {}
+    run.startStage(index, fresh);
+    if (!opt.auto) {
+      try { telemetry?.start(); } catch (e) {}
+    }
+  }
+
   /** The one button. Starts, parries, retries or restarts depending on mode. */
   function action() {
     ensureAudio();
     var now = performance.now();
-    if (s.mode === 'title') run.startStage(0, true);
+    if (s.mode === 'title') startTrackedStage(0, true);
     else if (s.mode === 'playing') run.press(now - lastFrame);
     // The short delays stop a press aimed at the attack that just landed
     // from instantly dismissing the screen that explains what happened.
-    else if (s.mode === 'failed' && now - failedAt > 700) { s.stats.retries += 1; run.startStage(s.stage, false); }
-    else if (s.mode === 'won' && now - wonAt > 2500) run.startStage(0, true);
+    else if (s.mode === 'failed' && now - failedAt > 700) { s.stats.retries += 1; startTrackedStage(s.stage, false); }
+    else if (s.mode === 'won' && now - wonAt > 2500) startTrackedStage(0, true);
   }
   function jump(i) {
     ensureAudio();
-    run.startStage(i, true);
+    startTrackedStage(i, true);
     // Jumping is a test tool, so skip the camera glide and show the stage now.
     var c = CAMS[i]; cam.zoom = c.zoom; cam.ax = c.ax; cam.ay = c.ay; skyPos = i;
   }
@@ -621,7 +648,14 @@
   });
   ['ring', 'shake', 'auto'].forEach(function (id) {
     var el = document.getElementById(id);
-    el.addEventListener('change', function () { opt[id] = el.checked; el.blur(); });
+    el.addEventListener('change', function () {
+      opt[id] = el.checked;
+      try {
+        if (opt.auto) telemetry?.discard();
+        else telemetry?.event('settings');
+      } catch (e) {}
+      el.blur();
+    });
   });
 
   /* ---------------------------- drawing -------------------------------- */

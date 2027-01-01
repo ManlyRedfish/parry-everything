@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="robots" content="noindex">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Parry Everything: throwaway frog and fireball prototype</title>
 <meta name="claude:search" content="A small browser game prototype for testing parry timing. A frog with a shield faces a caster who charges and throws a fireball, and the player presses Space, clicks or taps to reflect it just as it arrives. Plain coloured shapes on a dark arena, with sliders underneath to tune the parry window, windup, cooldown, health and feedback. A one-button timing or reaction test.">
@@ -71,6 +72,8 @@
   <h1>Parry Everything: frog and fireball prototype</h1>
   <p class="lead">Throwaway build for feeling out the timing. Press <b>Space</b>, <b>left click</b> or <b>tap</b> the arena to reflect the fireball just as it reaches the frog. <b>R</b> restarts, <b>M</b> mutes.</p>
 
+  <p class="hint">This prototype records anonymous gameplay stats</p>
+
   <canvas id="game" width="960" height="540" aria-label="Game arena. Press Space or click to reflect the fireball."></canvas>
 
   <div class="bar">
@@ -97,6 +100,7 @@
   <textarea id="settings" readonly aria-label="Current settings as JSON"></textarea>
 </main>
 
+<script src="../telemetry/session.js"></script>
 <script id="core">
 /* ==========================================================================
  * CORE TIMING RULES
@@ -438,22 +442,23 @@
       }
       s.parry.pressAt = when;
       s.parry.lockedUntil = when + cfg.parryActiveMs + cfg.parryCooldownMs;
-      emit('parryStart', {});
-
       var a = s.attack;
+      // Use the same simulated press clock as the parry check. During a
+      // hit's recovery, include elapsed hit-stop as the late feedback does.
+      // Outside an attack, there is no relevant impact time to subtract.
+      var duringAttack = a.phase === 'windup' || a.phase === 'grace';
+      var afterHit = a.phase === 'recovery' && a.outcome === 'hit' && s.lastHit &&
+                     when - s.lastHit.impactAt <= 400;
+      var unserved = Math.max(0, s.hitStopLeft - Math.max(0, offsetMs || 0));
+      var lateBy = afterHit ? when - s.lastHit.impactAt + s.lastHit.freeze - unserved : null;
+      emit('parryStart', { offset: duringAttack ? when - a.impactAt : lateBy });
+
       if (a.phase === 'grace' && pressCoversImpact()) {
         resolveParry();
-      } else if (a.phase === 'recovery' && a.outcome === 'hit' && s.lastHit &&
-                 !s.lastHit.reported && when - s.lastHit.impactAt <= 400) {
+      } else if (afterHit && !s.lastHit.reported) {
         // Too late to matter, but telling the player by how much is the
         // most useful feedback for tuning, so report it once.
         s.lastHit.reported = true;
-        // The simulated clock stood still during the hit's freeze, but the
-        // player's lateness is felt in real time, so add back however much
-        // of that freeze had already been served when the press arrived.
-        var unserved = s.hitStopLeft > 0
-          ? Math.max(0, s.hitStopLeft - Math.max(0, offsetMs || 0)) : 0;
-        var lateBy = when - s.lastHit.impactAt + s.lastHit.freeze - unserved;
         emit('late', { offset: lateBy, index: a.count });
       }
       return true;
@@ -604,6 +609,8 @@
    * run on mixed settings would be misleading to judge.
    */
   function applyPreset(name) {
+    // Close the previous run while its old tuning is still available.
+    try { telemetry?.finish(); } catch (e) {}
     PRESET_KEYS.forEach(function (k) { cfg[k] = presetValue(name, k); });
     buildPanel();
     if (S.mode !== 'ready') restart();
@@ -741,7 +748,24 @@
   }
   function popup(text, sub, color) { fx.popups.push({ text: text, sub: sub || '', y: 0, life: 1, color: color }); }
 
+  // Snapshot only the tuning controls, including presets and checkboxes.
+  // Normalize values from older local settings to the displayed control range.
+  var telemetry = window.createParryTelemetry?.('frog-fireball', '1.0.0', function () {
+    var settings = Object.fromEntries(CONTROLS.map(function (c) {
+      var value = cfg[c[1]];
+      if (c[3] !== null) {
+        value = Number.isFinite(value) ? Math.round(Math.min(c[4], Math.max(c[3], value)) * 1000) / 1000
+                                       : DEFAULTS[c[1]];
+      }
+      return [c[1], value];
+    }));
+    settings.difficulty = presetName();
+    return settings;
+  });
+
   function onEvent(name, d) {
+    // Stats are optional and cannot interrupt the simulation or feedback.
+    try { telemetry?.event(name, d); } catch (e) {}
     if (name === 'windup') { sfx.windup(); }
     else if (name === 'parryStart') { sfx.whiff(); }
     else if (name === 'locked') { sfx.locked(); }
@@ -798,6 +822,7 @@
     fx.sparks.length = 0; fx.popups.length = 0; fx.flash = 0; fx.shake = 0;
     fx.launchFor = 0; fx.burstFor = 0;
     game.start();
+    try { telemetry?.start(); } catch (e) {}
     lastFrame = performance.now();
   }
 

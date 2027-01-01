@@ -70,7 +70,7 @@ window.addEventListener('parry-prototype-event', function (e) { console.log(e.de
 window.parryPrototypeTrack = function (detail) { /* ... */ };
 ```
 
-`detail` is `{ prototype: 'swarm-parry', name, rules, pattern, t, data }`. Names: `start`, `wave`, `parry` (once per press that caught something, with the count), `whiff` (empty press), `hit`, `gameOver` (with the run summary). The file itself sends nothing anywhere.
+`detail` is `{ prototype: 'swarm-parry', name, rules, pattern, t, data }`. Names: `start`, `wave`, `press` (accepted input with the provisional signed `offsetMs`), `catch` (one per fly, with its exact signed `offsetMs`), `parry` (once per press that caught something, with the count), `whiff` (empty press), `hit`, `restart`, and `gameOver` (with the run summary). The hosted copy subscribes with the shared anonymous recorder. Standalone and GitHub Pages copies do not upload stats.
 
 ## Assets and AI disclosure
 

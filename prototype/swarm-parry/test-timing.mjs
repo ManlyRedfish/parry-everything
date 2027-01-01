@@ -8,7 +8,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 
-const file = process.argv[2] || new URL('./index.html', import.meta.url).pathname;
+const file = process.argv[2] || new URL('./index.html', import.meta.url);
 const html = fs.readFileSync(file, 'utf8');
 // The block with id="core" holds the rules and touches no browser API.
 const core = html.match(/<script id="core">([\s\S]*?)<\/script>/)[1];

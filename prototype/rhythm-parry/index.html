@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="robots" content="noindex">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rhythm parry prototype (throwaway)</title>
 <meta name="claude:search" content="A one-button rhythm parry game prototype. Attacks fly along a lane and land on the beat of a simple synthesised drum loop; press Space or tap to parry as each reaches the ring. Sliders change tempo, attack density and how strictly timing is judged, and the beat can be turned off to compare with visual timing. Dark canvas arena with a timing strip.">
@@ -60,6 +61,7 @@
   <h1>Rhythm parry prototype</h1>
   <p class="sub">Throwaway test. Does landing attacks on a musical beat feel better than visual timing alone? Nothing here is a team decision.</p>
 
+  <p>This prototype records anonymous gameplay stats</p>
   <canvas id="arena" width="960" height="480" aria-label="Game arena. Press Space or tap to parry."></canvas>
 
   <div class="row">
@@ -87,6 +89,7 @@
   </fieldset>
 </main>
 
+<script src="../telemetry/session.js"></script>
 <script id="core">
 /* ==========================================================================
  * CORE TIMING RULES
@@ -198,9 +201,10 @@
    * Returned object:
    *   press(t)   the player pressed at song time t. Returns one of
    *              { type: 'perfect' | 'good', index, offset }  offset < 0 is early
-   *              { type: 'whiff', nearest }   nothing in range; nearest is the
+   *              { type: 'whiff', nearest, offset }  nothing in range; nearest is the
    *                                           signed ms to the closest pending
-   *                                           attack, or null
+   *                                           attack, or null. offset can also
+   *                                           refer to a just-missed note.
    *              { type: 'locked' }           ignored, still in whiff cooldown
    *   update(t)  call every frame. Returns the indexes of attacks that have
    *              now gone past un-parried (they hit the player).
@@ -212,6 +216,7 @@
     /* Guard against sliders being dragged so "good" is tighter than "perfect". */
     var good = Math.max(cfg.goodMs, perfect);
     var notes = chart.notes.map(function (n) { return { t: n.t, bar: n.bar, slot: n.slot, state: 'pending', offset: null }; });
+    var lastMissedAt = null;
     var firstPending = 0;          // everything before this index is judged; avoids rescanning old attacks
     var lockedUntil = -Infinity;
     var whiffs = 0, streak = 0, bestStreak = 0;
@@ -238,7 +243,12 @@
         lockedUntil = t + cfg.whiffCooldownMs;
         whiffs++;
         streak = 0;
-        return { type: 'whiff', nearest: nearest };
+        // A press just after a missed beat may be closer to that beat than
+        // to the next pending note. The additional offset is for stats only.
+        var late = lastMissedAt === null ? null : t - lastMissedAt;
+        var offset = late !== null && late >= 0 && late <= 400 &&
+                     (nearest === null || late < Math.abs(nearest)) ? late : nearest;
+        return { type: 'whiff', nearest: nearest, offset: offset };
       }
       var hit = notes[best];
       hit.offset = t - hit.t;
@@ -253,7 +263,10 @@
       for (var i = firstPending; i < notes.length; i++) {
         var n = notes[i];
         if (n.t + good >= t) break;                 // this one can still be parried, and so can all later ones
-        if (n.state === 'pending') { n.state = 'miss'; streak = 0; missed.push(i); }
+        if (n.state === 'pending') {
+          n.state = 'miss'; streak = 0; missed.push(i);
+          lastMissedAt = n.t;
+        }
       }
       while (firstPending < notes.length && notes[firstPending].state !== 'pending') firstPending++;
       return missed;
@@ -418,10 +431,11 @@
   function refreshPanel() { refreshers.forEach(function (f) { f(); }); writeReport(); }
   function setCfg(key, value) {
     if (cfg[key] === value) return;
+    var c = CONTROLS.find(function (control) { return control.key === key; });
+    // End the old round before changing any setting that defines its chart.
+    if (c && c.restart && state === 'playing') toReady('Setting changed. Press to start again.');
     cfg[key] = value;
     saveCfg();
-    var c = CONTROLS.filter(function (x) { return x.key === key; })[0];
-    if (c && c.restart && state === 'playing') toReady('Setting changed. Press to start again.');
     if (key === 'volume') applyVolume();
     refreshers.forEach(function (f) { f(); });
     writeReport();
@@ -679,6 +693,18 @@
     }
   };
 
+  // Capture only the visible controls. Keep the recorder independent of
+  // the audio clock and use offsets already computed by the judge.
+  var telemetry = window.createParryTelemetry?.('rhythm-parry', '1.0.0', function () {
+    return Object.fromEntries(CONTROLS.map(function (control) {
+      var value = cfg[control.key];
+      if (!control.check) {
+        value = Number.isFinite(value) ? Math.min(control.max, Math.max(control.min, value)) : DEFAULTS[control.key];
+      }
+      return [control.key, value];
+    }));
+  });
+
   /* ------------------------------------------------------------- round state */
   var state = 'ready';        // 'ready' | 'playing' | 'results'
   var readyNote = '';
@@ -721,13 +747,18 @@
       }
       fx.popups = []; fx.sparks = []; fx.pressDots = [];
       state = 'playing';
+      try { telemetry?.start(); } catch (e) {}
     };
     /* resume() is needed because a context created before a user gesture,
      * or one the browser suspended in the background, starts paused. */
     if (ctx && ctx.state !== 'running') ctx.resume().then(begin, begin); else begin();
   }
 
-  function toReady(note) { state = 'ready'; readyNote = note || ''; round = null; if (ctx) killMusic(); }
+  function toReady(note) {
+    try { telemetry?.finish(); } catch (e) {}
+    state = 'ready'; readyNote = note || ''; round = null;
+    if (ctx) killMusic();
+  }
 
   /* Song time used for drawing and judging. Subtracting the sound delay fix
    * shifts the whole visual game later, so what you see lines up with what
@@ -738,6 +769,7 @@
     lastStats = round.judge.stats();
     lastCfg = round.cfg;
     state = 'results';
+    try { telemetry?.finish(); } catch (e) {}
     writeReport();
   }
 
@@ -750,6 +782,10 @@
     var t = songNow(perfTime);
     var r = round.judge.press(t);
     if (r.type === 'locked') return;
+    try {
+      telemetry?.event('parryStart', { offset: r.offset });
+      if (r.type !== 'whiff') telemetry?.event('parried', r);
+    } catch (e) {}
     if (r.type === 'whiff') {
       sfx.whiff();
       /* Only label a whiff when there was something to be early for;
@@ -1064,7 +1100,11 @@
       }
 
       var missed = round.judge.update(t);
-      if (missed.length) { sfx.miss(); fx.hurt = 1; popup('HIT', 'no parry'); }
+      if (missed.length) {
+        // A stalled frame can resolve several un-parried attacks together.
+        try { missed.forEach(function () { telemetry?.event('hit'); }); } catch (e) {}
+        sfx.miss(); fx.hurt = 1; popup('HIT', 'no parry');
+      }
       if (t >= round.chart.endT) finishRound();
     }
     /* On the results screen hold the picture at the end of the round, so the

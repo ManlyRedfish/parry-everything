@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="robots" content="noindex">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Parry Everything: swarm parry prototype</title>
 <meta name="claude:search" content="A throwaway one-button browser game prototype. A frog on a lily pad is surrounded by swarms of flies and parries every one that lands inside a short timing window with a single press. Buttons switch between one-hit knockout and health with combos and score, and between random swarms and learnable attack patterns such as a triple or a fake-out that speed up, with sliders for every timing number. Dark arcade look drawn with simple shapes on a canvas.">
@@ -84,6 +85,8 @@
   <h1>Parry Everything: swarm parry prototype</h1>
   <p class="lead">Throwaway build for comparing swarms with rhythm. Flies close in on the frog from all sides. Press <b>Space</b>, <b>left click</b> or <b>tap</b> the arena as a group reaches the ring: one press parries <b>everything</b> that lands inside its short window. A press that catches nothing leaves you open. <b>R</b> restarts, <b>M</b> mutes.</p>
 
+  <p class="hint" id="stats-notice" hidden>This prototype records anonymous gameplay stats</p>
+
   <canvas id="game" width="960" height="540" aria-label="Game arena. Press Space or click to parry the flies as they reach the ring."></canvas>
 
   <div class="bar" id="rulesBar" role="group" aria-label="Rules">
@@ -111,6 +114,7 @@
   <textarea id="settings" readonly aria-label="Last result and current settings as JSON"></textarea>
 </main>
 
+<script src="../telemetry/session.js"></script>
 <script id="core">
 /*
  * Game rules only. This block must not touch window, document, canvas or
@@ -421,7 +425,8 @@
       wavesOpen: {},         // index -> bookkeeping for waves still in play
       press: null,           // the latest press: {at, from, until, caught, open}
       lockedUntil: 0,        // presses before this time are ignored
-      shieldUntil: 0         // health rules: no damage before this time
+      shieldUntil: 0,        // health rules: no damage before this time
+      lastHitAt: null        // landing time of the most recent damaging fly
     };
 
     function start() {
@@ -495,6 +500,7 @@
         emit('absorbed', { id: a.id, angle: a.angle });
       } else {
         s.hits++; s.health--; s.combo = 0; w.hit++;
+        s.lastHitAt = a.at;
         s.shieldUntil = s.t + (rules === 'health' ? cfg.hitShieldMs : 0);
         emit('hit', { id: a.id, angle: a.angle, health: s.health, wave: a.wave });
         if (s.health <= 0) { s.mode = 'over'; emit('gameOver', summary()); return; }
@@ -581,7 +587,13 @@
       }
       s.presses++;
       s.press = { at: when, from: when - cfg.lateGraceMs, until: when + cfg.parryActiveMs, caught: 0, open: true };
-      emit('parryStart', {});
+      // Use the next real fly's landing time for an empty press. A recent
+      // hit can be a closer target when the player pressed just too late.
+      // Feints have no judged impact and are excluded by the attack list.
+      var offsetMs = s.attackers.length ? when - s.attackers[0].at : null;
+      var lateMs = s.lastHitAt === null ? null : when - s.lastHitAt;
+      if (lateMs !== null && lateMs <= 400 && (offsetMs === null || lateMs < Math.abs(offsetMs))) offsetMs = lateMs;
+      emit('parryStart', { offsetMs: offsetMs });
       // Judge anything that had already landed and was waiting in its grace,
       // so the player hears the parry on the press and not a frame later.
       advance(when);
@@ -742,17 +754,47 @@
    *   window.parryPrototypeTrack = function (detail) { ... };
    *
    * detail = { prototype: 'swarm-parry', name, rules, pattern, t, data }
-   *   name: 'start' | 'wave' | 'parry' | 'whiff' | 'hit' | 'gameOver'
+   *   name: 'start' | 'wave' | 'press' | 'catch' | 'parry' | 'whiff' |
+   *         'hit' | 'restart' | 'gameOver'
    *   t:    game clock in ms when it happened
-   * 'parry' is sent once per press that caught something, with the count,
-   * not once per fly, so a big swarm does not flood whoever is listening.
-   * Nothing is sent anywhere by this file itself.
+   * 'press' reports an accepted input. 'catch' gives each fly's exact offset
+   * immediately, including catches before a restart or the end of a run.
+   * 'parry' still summarizes the whole window once it closes.
    */
   function reportEvent(name, data) {
-    var detail = { prototype: 'swarm-parry', name: name, rules: choice.rules, pattern: choice.arrival, t: Math.round(S.t), data: data || {} };
+    var detail = { prototype: 'swarm-parry', name: name, rules: S.rules, pattern: S.arrival, t: Math.round(S.t), data: data || {} };
     // A listener's mistake must never be able to break the game loop.
     try { window.dispatchEvent(new CustomEvent('parry-prototype-event', { detail: detail })); } catch (e) { /* ignore */ }
     try { if (typeof window.parryPrototypeTrack === 'function') window.parryPrototypeTrack(detail); } catch (e) { /* ignore */ }
+  }
+
+  // Subscribe to the documented hook so the hosted recorder consumes only
+  // the chosen modes, tuning controls and timing outcomes it needs.
+  var telemetry = window.createParryTelemetry?.('swarm-parry', '1.0.0', function () {
+    var settings = Object.fromEntries(CONTROLS.map(function (c) {
+      var value = cfg[c[1]];
+      if (typeof value === 'number') {
+        value = Number.isFinite(value) ? Math.min(c[4], Math.max(c[3], value)) : DEFAULTS[c[1]];
+      }
+      return [c[1], value];
+    }));
+    settings.rules = S.rules;
+    settings.pattern = S.arrival;
+    return settings;
+  });
+  if (telemetry) {
+    document.getElementById('stats-notice').hidden = false;
+    window.addEventListener('parry-prototype-event', function (event) {
+      var detail = event.detail;
+      if (detail?.prototype !== 'swarm-parry') return;
+      try {
+        if (detail.name === 'start') telemetry.start();
+        else if (detail.name === 'press') telemetry.event('parryStart', { offset: detail.data.offsetMs });
+        else if (detail.name === 'catch') telemetry.event('parried', { offset: detail.data.offsetMs });
+        else if (detail.name === 'hit') telemetry.event('hit');
+        else if (detail.name === 'restart' || detail.name === 'gameOver') telemetry.finish();
+      } catch (e) { /* Recording cannot interrupt play. */ }
+    });
   }
 
   // ---- Sound ---------------------------------------------------------------
@@ -823,8 +865,10 @@
   function onEvent(name, d) {
     if (name === 'start') reportEvent('start', d);
     else if (name === 'wave') reportEvent('wave', d);
+    else if (name === 'parryStart') reportEvent('press', d);
     else if (name === 'pattern') { fx.patternName = d.name; fx.patternShow = 1; }
     else if (name === 'parried') {
+      reportEvent('catch', { offsetMs: d.offsetMs });
       sfx.parry(d.caught);
       // The fly is knocked straight back the way it came.
       var c = Math.cos(d.angle), s = Math.sin(d.angle);
@@ -863,6 +907,9 @@
 
   /** Throws away the current run and shows the start screen. */
   function newGame() {
+    // The old game's state still owns its rules and pattern if a mode
+    // button has already changed the selection for the next run.
+    if (S?.mode === 'playing') reportEvent('restart');
     game = SwarmParry.createGame(cfg, { rules: choice.rules, arrival: choice.arrival, onEvent: onEvent });
     S = game.state;
     clock = 0; lastFrame = performance.now();
