@@ -24,6 +24,24 @@ Or download `index.html` and open it. Space, left click or tap to start and to r
 - **Speed-up**: each reflect in the combo makes the next attack 8% faster, down to a floor of 450 ms. A hit resets the speed along with the combo, so the game eases off when the player is struggling. Set "Speed-up per combo" to 0 to switch it off.
 - The enemy now has a health bar (default 10) instead of five pips, so a run lasts long enough to feel the speed-up.
 
+## Difficulty levels
+
+Easy, Normal, Hard and Evil buttons sit under the arena (keys 1 to 4 also switch). A difficulty is only a named set of slider values, so the team can see exactly what each one means and change it. Moving any of those sliders afterwards shows the difficulty as Custom. Difficulty never changes screen shake, volume or the ring cue.
+
+| | Easy | Normal | Hard | Evil |
+| --- | --- | --- | --- | --- |
+| Parry window | 220 ms | 160 ms | 110 ms | 70 ms |
+| Late grace | 60 ms | 40 ms | 30 ms | 20 ms |
+| Charge plus flight | 1400 ms | 1200 ms | 1050 ms | 900 ms |
+| Windup variation | 80 ms | 150 ms | 250 ms | 350 ms |
+| Speed-up per combo | 4% | 8% | 10% | 14% |
+| Fastest attack | 700 ms | 450 ms | 380 ms | 300 ms |
+| Cooldown after a press | 250 ms | 350 ms | 450 ms | 550 ms |
+| Player health | 5 | 3 | 3 | 1 |
+| Enemy health | 8 | 10 | 12 | 15 |
+
+These numbers are first guesses, not playtested and not decided.
+
 The timing rules started as the same code as the sword version, and the shared test covers this file too, including the three additions above:
 
 ```

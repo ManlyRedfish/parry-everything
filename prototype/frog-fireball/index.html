@@ -43,6 +43,9 @@
     border-radius: 6px; padding: 6px 12px; cursor: pointer;
   }
   button:hover { background: #30374b; }
+  /* The selected difficulty: marked by a thicker outline and a tick in its
+     label as well as colour, so it does not rely on colour alone. */
+  button[aria-pressed="true"] { border-color: #ffd84d; color: #ffd84d; box-shadow: inset 0 0 0 1px #ffd84d; }
   .hint { color: #aab1c4; font-size: 13px; }
   h2 { font-size: 15px; margin: 18px 0 6px; }
   #log { margin: 0; padding-left: 20px; min-height: 5.8em; font-size: 14px; }
@@ -76,11 +79,16 @@
     <span class="hint" id="tally"></span>
   </div>
 
+  <div class="bar" id="presets" role="group" aria-label="Difficulty">
+    <span>Difficulty</span>
+    <span class="hint" id="presetNote"></span>
+  </div>
+
   <h2>Last attempts</h2>
   <ol id="log" reversed></ol>
 
   <h2>Tuning</h2>
-  <p class="hint">Sliders apply straight away and are remembered in this browser. Player health and enemy health apply from the next restart. All times are in milliseconds (1000 ms = 1 second).</p>
+  <p class="hint">A difficulty button sets the sliders below to a starting point; move any slider afterwards and the difficulty shows as Custom. Sliders apply straight away and are remembered in this browser. Player health and enemy health apply from the next restart. All times are in milliseconds (1000 ms = 1 second).</p>
   <div class="groups" id="groups"></div>
   <div class="bar">
     <button id="reset" type="button">Reset to defaults</button>
@@ -490,6 +498,7 @@
   function saveCfg() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(cfg)); } catch (e) {}
     document.getElementById('settings').value = JSON.stringify(cfg);
+    showPreset();
   }
 
   // One entry per control. Ranges are wide on purpose: the point is to find
@@ -519,6 +528,100 @@
     ['Feel and accessibility', 'showTimingRing', 'Closing ring cue', null, null, null, 'Turn off to test reading the fireball alone.'],
     ['Feel and accessibility', 'showTimingBar', 'Developer timing bar', null, null, null, 'Shows the parry window and where you pressed.']
   ];
+
+  // ---- Difficulty presets --------------------------------------------------
+  // A difficulty is nothing more than a named set of slider values, so the
+  // team can argue about what "Hard" means by moving sliders and reading the
+  // numbers back. Each preset lists only what differs from DEFAULTS (Normal
+  // is therefore empty). Presets never touch the feel and accessibility
+  // settings (shake, volume, ring, timing bar): those belong to the player,
+  // not to the difficulty.
+  //
+  // The levers, in the order the design document suggests using them
+  // (section 7: vary timing before narrowing the window):
+  //   windupMs / windupJitterMs   how long and how predictable the tell is
+  //   speedUpPct / minWindupMs    how hard a long combo gets
+  //   parryActiveMs / lateGraceMs how precise the press must be
+  //   parryCooldownMs             how much an early press costs
+  //   playerHealth / parriesToWin how many mistakes a run allows
+  // All numbers are first guesses for the team to react to.
+  var PRESETS = {
+    Easy: {
+      windupMs: 1400, windupJitterMs: 80, speedUpPct: 4, minWindupMs: 700,
+      parryActiveMs: 220, lateGraceMs: 60, perfectMs: 60,
+      parryCooldownMs: 250, playerHealth: 5, parriesToWin: 8
+    },
+    Normal: {},
+    Hard: {
+      windupMs: 1050, windupJitterMs: 250, speedUpPct: 10, minWindupMs: 380,
+      parryActiveMs: 110, lateGraceMs: 30, perfectMs: 40,
+      parryCooldownMs: 450, playerHealth: 3, parriesToWin: 12
+    },
+    // Evil: one hit ends the run, the window is under half of Normal's and
+    // the tell varies the most. Meant to be beatable only with practice.
+    Evil: {
+      windupMs: 900, windupJitterMs: 350, speedUpPct: 14, minWindupMs: 300,
+      parryActiveMs: 70, lateGraceMs: 20, perfectMs: 25,
+      parryCooldownMs: 550, playerHealth: 1, parriesToWin: 15
+    }
+  };
+  // Every setting any preset changes. Applying a preset resets all of these
+  // (to the preset's value or the default), so switching Evil -> Easy cannot
+  // leave an Evil value behind.
+  var PRESET_KEYS = [];
+  Object.keys(PRESETS).forEach(function (name) {
+    Object.keys(PRESETS[name]).forEach(function (k) { if (PRESET_KEYS.indexOf(k) < 0) PRESET_KEYS.push(k); });
+  });
+  function presetValue(name, k) { return k in PRESETS[name] ? PRESETS[name][k] : DEFAULTS[k]; }
+
+  /** Name of the preset the current settings match, or 'Custom'. */
+  function presetName() {
+    var names = Object.keys(PRESETS);
+    for (var i = 0; i < names.length; i++) {
+      var n = names[i];
+      if (PRESET_KEYS.every(function (k) { return cfg[k] === presetValue(n, k); })) return n;
+    }
+    return 'Custom';
+  }
+
+  /** Updates the difficulty buttons to show which one (if any) is active. */
+  function showPreset() {
+    var current = presetName();
+    Object.keys(PRESETS).forEach(function (n) {
+      var b = document.getElementById('preset-' + n);
+      if (!b) return;
+      var on = n === current;
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+      b.textContent = (on ? '\u2713 ' : '') + n;
+    });
+    var note = document.getElementById('presetNote');
+    if (note) note.textContent = current === 'Custom' ? 'Custom (sliders changed)' : 'Keys 1 to 4 also switch.';
+  }
+
+  /**
+   * Applies a difficulty and starts a fresh run, because player health and
+   * enemy health only take effect at the start of a run and a half-finished
+   * run on mixed settings would be misleading to judge.
+   */
+  function applyPreset(name) {
+    PRESET_KEYS.forEach(function (k) { cfg[k] = presetValue(name, k); });
+    buildPanel();
+    if (S.mode !== 'ready') restart();
+    // On the title screen there is no run to restart, but the health shown
+    // there should already match the chosen difficulty.
+    else S.health = Math.max(1, Math.round(cfg.playerHealth));
+  }
+
+  function buildPresetButtons() {
+    var holder = document.getElementById('presets');
+    var note = document.getElementById('presetNote');
+    Object.keys(PRESETS).forEach(function (n) {
+      var b = document.createElement('button');
+      b.type = 'button'; b.id = 'preset-' + n; b.textContent = n;
+      b.addEventListener('click', function () { applyPreset(n); b.blur(); });
+      holder.insertBefore(b, note);
+    });
+  }
 
   function buildPanel() {
     var groupsEl = document.getElementById('groups');
@@ -730,6 +833,7 @@
       if (!e.repeat) action();
     } else if (e.code === 'KeyR' && !e.repeat) { restart(); }
     else if (e.code === 'KeyM' && !e.repeat) { setMuted(!muted); }
+    else if (/^Digit[1-4]$/.test(e.code) && !e.repeat) { applyPreset(Object.keys(PRESETS)[Number(e.code.slice(5)) - 1]); }
   });
   var canvas = document.getElementById('game');
   // pointerdown covers mouse and touch with one handler and fires on press,
@@ -1054,6 +1158,8 @@
       ctx.fillText(S.mode === 'ready'
         ? 'Press Space, click or tap to start. Same button parries.'
         : 'Best combo ' + S.bestCombo + '.  Press Space, click or tap to play again.', W / 2, 198);
+      ctx.font = 'bold 15px system-ui, sans-serif'; ctx.fillStyle = '#ffd84d';
+      ctx.fillText('Difficulty: ' + presetName(), W / 2, 124);
       if (S.mode === 'ready') {
         ctx.font = '15px system-ui, sans-serif'; ctx.fillStyle = '#aab1c4';
         ctx.fillText('Perfect timing hits twice as hard. Each reflect in a row speeds the next fireball up.', W / 2, 226);
@@ -1133,12 +1239,13 @@
     requestAnimationFrame(frame);
   }
 
+  buildPresetButtons();
   buildPanel();
   showTally();
   requestAnimationFrame(frame);
 
   // Handle for manual poking from the browser console while playtesting.
-  window.parryDebug = { game: game, cfg: cfg };
+  window.parryDebug = { game: game, cfg: cfg, presets: PRESETS };
 })();
 </script>
 </body>
