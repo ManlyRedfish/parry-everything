@@ -1,0 +1,1140 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parry up to the moon (throwaway escalation test)</title>
+<meta name="claude:search" content="A short one-button browser game prototype. A small frog with a shield parries a sword, then arrows, then a giant, then the falling moon, pressing space or tapping just before each attack lands. Simple flat shapes, four stages with a stage jump, restart and a watch mode. A timing and parry test for a game jam idea.">
+<!--
+  THROWAWAY PROTOTYPE. Not the game, not an engine choice, not art direction.
+
+  Question this file exists to answer: does the core joke work? You start by
+  parrying a sword and end by parrying the moon. One button, four attacks in
+  order (sword, arrows, giant, moon), each bigger than the last.
+
+  Everything is one file with no outside art, fonts, sound or libraries, so
+  it can be opened from disk or hosted anywhere. Shapes are drawn in code and
+  sounds are synthesised, so there is nothing to license.
+
+  The file has two script blocks on purpose:
+    1. CORE: timing rules and the stage scripts. No drawing, no browser APIs,
+       so a Node test can run it at any frame rate.
+    2. SHELL: input, drawing, sound. It only shows what the core decided.
+-->
+<style>
+  html, body { margin: 0; background: #14161c; color: #d9dce3; font: 15px/1.4 system-ui, sans-serif; }
+  main { max-width: 960px; margin: 0 auto; padding: 10px; }
+  /* touch-action stops a phone from zooming or scrolling on a fast double tap,
+     which would otherwise eat parry presses. */
+  canvas { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; touch-action: manipulation; cursor: pointer; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  button { font: inherit; color: inherit; background: #262a35; border: 1px solid #3b4152; border-radius: 6px; padding: 6px 12px; cursor: pointer; }
+  button:hover { background: #303646; }
+  label { display: inline-flex; gap: 5px; align-items: center; }
+  .note { color: #8e95a6; font-size: 13px; margin-top: 10px; }
+  .sep { flex: 1; }
+</style>
+</head>
+<body>
+<main>
+  <canvas id="c" width="960" height="540" aria-label="Game area. Press space, click or tap to parry."></canvas>
+  <div class="row">
+    <button id="restart" title="R">Restart run</button>
+    <span>Jump to:</span>
+    <button data-stage="0" title="Key 1">1 Sword</button>
+    <button data-stage="1" title="Key 2">2 Arrows</button>
+    <button data-stage="2" title="Key 3">3 Giant</button>
+    <button data-stage="3" title="Key 4">4 Moon</button>
+    <span class="sep"></span>
+    <button id="mute" title="M">Sound: on</button>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="ring" checked> Timing ring</label>
+    <label><input type="checkbox" id="shake" checked> Screen shake</label>
+    <label><input type="checkbox" id="auto"> Watch mode (parries for you)</label>
+  </div>
+  <p class="note">
+    One button: <b>Space</b>, click or tap. Press just before an attack lands. Four hits and the stage restarts;
+    the giant's stomp and the last moon drop must be parried. Throwaway test of the escalation only:
+    hero, stages, numbers and look are all placeholders for the team to decide.
+  </p>
+</main>
+
+<script>
+/* ==========================================================================
+ * CORE: timing rules and stage scripts. No DOM, no canvas, no audio.
+ *
+ * The parry rule is the same one the sword and frog prototypes use, so the
+ * three can be compared fairly: a press protects the player for
+ * `parryActiveMs`; an attack is parried if a press happened at most that long
+ * BEFORE its impact, or at most `lateGraceMs` AFTER it.
+ *
+ * What is new here is that attacks are SCRIPTED. Each stage is a fixed list
+ * of impact times instead of a random loop, because this prototype tests
+ * pacing and escalation, and a fixed script means everyone who plays it is
+ * talking about the same run.
+ * ========================================================================== */
+(function () {
+  'use strict';
+
+  /**
+   * Tuning values. Times are milliseconds. None are team decisions; the
+   * parry numbers are copied from the earlier prototypes so the feel matches.
+   */
+  var CFG = {
+    // How long one press protects you. Main difficulty dial.
+    parryActiveMs: 160,
+    // A press this soon after impact still counts. Covers screen and keyboard
+    // delay. The hit is held back this long while we wait, so keep it small.
+    lateGraceMs: 40,
+    // After a whiffed press, further presses are ignored this long. This is
+    // what stops mashing from working.
+    parryCooldownMs: 350,
+    // A press this close to the exact impact is labelled PERFECT. Cosmetic.
+    perfectMs: 50,
+    // Hits allowed per stage. Refilled every stage and a failure restarts
+    // only that stage, because the point is for players to reach the moon;
+    // what a miss should cost in the real game is a team poll.
+    hearts: 4
+  };
+
+  /**
+   * Per attack kind: how long the whole game freezes on contact. The freeze
+   * ("hit-stop") is the cheapest way to make an impact feel heavy, so it
+   * grows with the size of the thing being parried. That growth is a large
+   * part of what this prototype is testing.
+   */
+  var HITSTOP = { sword: 70, arrow: 45, club: 130, fist: 130, stomp: 220, meteor: 60, moon: 320 };
+
+  /*
+   * Stage scripts. `at` is the impact time and `windup` is how long before
+   * impact the attack becomes visible, both measured from the start of the
+   * stage. Rules the scripts follow, which the core relies on:
+   *   - attacks are listed in impact order;
+   *   - impacts are at least 250 ms apart, so they are always further apart
+   *     than lateGraceMs and one press can never cover two attacks;
+   *   - the first impact leaves about 3 s for the stage title and the camera
+   *     pulling back.
+   * `finisher: true` means a miss fails the stage no matter how many hearts
+   * are left, so a stage can never end with the big moment going wrong.
+   *
+   * Difficulty rises by varying windups and adding multi-hit rhythms, not by
+   * shrinking the parry window (design document, section 7).
+   */
+  function sword(at, windup) { return { kind: 'sword', at: at, windup: windup }; }
+  // `from` picks which archer shoots; `apex` is how high the arc goes, in
+  // world units. The bow draw is whatever windup is left after the flight.
+  function arrow(at, from, flight, apex) {
+    flight = flight || 900;
+    return { kind: 'arrow', at: at, windup: flight + 500, flight: flight, from: from, apex: apex || 170 };
+  }
+  function giant(kind, at, windup, finisher) { return { kind: kind, at: at, windup: windup, finisher: !!finisher }; }
+  function meteor(at) { return { kind: 'meteor', at: at, windup: 1300 }; }
+  function moon(at, windup, finisher) { return { kind: 'moon', at: at, windup: windup, finisher: !!finisher }; }
+
+  var rain = [];
+  // Seven arrows, evenly spaced. 300 ms is slow enough to tap in rhythm but
+  // shorter than the whiff lockout, so one early press costs an arrow.
+  for (var k = 0; k < 7; k++) rain.push(arrow(18600 + k * 300, k % 3, 800 + (k % 2) * 120, 150 + (k % 3) * 40));
+
+  var STAGES = [
+    {
+      name: 'A SWORD', line: 'Fair enough.',
+      endPad: 1800,
+      attacks: [
+        sword(3600, 1200), sword(5800, 1200), sword(7800, 1000),
+        sword(10200, 1700),                    // held longer: teaches "watch, don't count"
+        sword(11900, 800), sword(13500, 650),
+        sword(15600, 1000), sword(16250, 450)  // first two-hit combo
+      ]
+    },
+    {
+      name: 'ARROWS', line: 'More of them, from further away.',
+      endPad: 2000,
+      attacks: [
+        arrow(3600, 0), arrow(5400, 1), arrow(7000, 2), arrow(7450, 0),
+        arrow(9600, 1), arrow(10000, 2), arrow(10400, 0),
+        arrow(13200, 1, 1700, 420),            // slow high lob: breaks the rhythm
+        arrow(14900, 0), arrow(15250, 1), arrow(15600, 2), arrow(15950, 0)
+      ].concat(rain)
+    },
+    {
+      name: 'A GIANT', line: 'Same shield.',
+      endPad: 3400,
+      attacks: [
+        giant('club', 4800, 2000), giant('club', 7800, 1600),
+        giant('club', 11200, 2400),            // long hold
+        giant('club', 13400, 1200),
+        giant('club', 16200, 1500), giant('fist', 16900, 1300),
+        giant('club', 19300, 1100), giant('fist', 19900, 1000),
+        giant('stomp', 23500, 2600, true)
+      ]
+    },
+    {
+      name: 'THE MOON', line: 'Oh no.',
+      endPad: 3600,
+      attacks: [
+        meteor(5200), meteor(6000), meteor(6800),
+        moon(12500, 4600),
+        meteor(15200), meteor(15800),
+        moon(19000, 2400),
+        meteor(21200), meteor(21600), meteor(22000),
+        moon(25500, 2300, true)
+      ]
+    }
+  ];
+
+  /**
+   * Creates one run through the stages.
+   *
+   * @param {object} cfg  Tuning values, same shape as CFG.
+   * @param {object} [opts]
+   * @param {function(string, object)} [opts.onEvent]  Called with 'stage',
+   *        'windup', 'parryStart', 'locked', 'parried', 'hit', 'failed',
+   *        'won'. The shell uses these for sound and effects. The core never
+   *        depends on them.
+   * @returns {{state: object, startStage: function, update: function, press: function}}
+   */
+  function createRun(cfg, opts) {
+    opts = opts || {};
+    var emit = opts.onEvent || function () {};
+
+    // All mutable state lives here so the shell can read it for drawing.
+    var s = {
+      t: 0,               // stage clock in ms; frozen during hit-stop
+      mode: 'title',      // 'title' | 'playing' | 'failed' | 'won'
+      stage: 0,
+      hearts: cfg.hearts,
+      attacks: [],        // copies of the stage script plus outcome fields
+      next: 0,            // index of the first attack not yet resolved
+      windups: [],        // same attacks, sorted by when their windup starts
+      nextWindup: 0,
+      endAt: 0,           // stage clock time at which the stage is over
+      hitStopLeft: 0,     // real ms of freeze still to serve
+      pressAt: -Infinity, // stage time of the last accepted press
+      lockedUntil: -Infinity,
+      runMs: 0,           // real time spent playing, for the end screen
+      stats: { parries: 0, perfects: 0, hits: 0, retries: 0 }
+    };
+
+    /**
+     * Begins stage `i` from its start with full hearts.
+     * @param {number} i        Index into STAGES.
+     * @param {boolean} [fresh] true resets the run totals (new run or a jump).
+     */
+    function startStage(i, fresh) {
+      var def = STAGES[i];
+      s.stage = i; s.t = 0; s.mode = 'playing';
+      s.hearts = cfg.hearts;
+      s.hitStopLeft = 0;
+      s.pressAt = -Infinity; s.lockedUntil = -Infinity;
+      // Copy the script so outcomes written onto attacks never leak into the
+      // next attempt at the same stage.
+      s.attacks = def.attacks.map(function (a, n) {
+        var c = {}; for (var key in a) c[key] = a[key];
+        c.index = n; c.start = a.at - a.windup;
+        c.outcome = null;   // 'parried' | 'hit'
+        c.doneAt = 0;       // stage time it was resolved
+        c.graced = false;   // true once impact passed and we wait out the grace
+        return c;
+      });
+      s.next = 0;
+      // Windups do not start in impact order (a volley's second arrow is
+      // loosed before the first lands), so they get their own sorted list.
+      s.windups = s.attacks.slice().sort(function (a, b) { return a.start - b.start; });
+      s.nextWindup = 0;
+      s.endAt = def.attacks[def.attacks.length - 1].at + def.endPad;
+      if (fresh) { s.runMs = 0; s.stats = { parries: 0, perfects: 0, hits: 0, retries: 0 }; }
+      emit('stage', { index: i });
+    }
+
+    /** The one rule that decides a parry. See the header comment. */
+    function covers(a) {
+      return s.pressAt >= a.at - cfg.parryActiveMs && s.pressAt <= a.at + cfg.lateGraceMs;
+    }
+
+    function resolveParry(a) {
+      var offset = s.pressAt - a.at; // negative = pressed before impact
+      a.outcome = 'parried'; a.doneAt = s.t;
+      s.next += 1;
+      s.hitStopLeft = HITSTOP[a.kind];
+      // The press is used up, so it cannot also cover the next attack, and
+      // the cooldown is cleared: a correct parry must never lock the player
+      // out of the next hit of a combo.
+      s.pressAt = -Infinity;
+      s.lockedUntil = s.t;
+      s.stats.parries += 1;
+      var perfect = Math.abs(offset) <= cfg.perfectMs;
+      if (perfect) s.stats.perfects += 1;
+      emit('parried', { attack: a, offset: offset, perfect: perfect });
+    }
+
+    function resolveHit(a) {
+      // "early" tells the player why they were hit: they pressed during this
+      // attack but the window had closed before it landed.
+      var early = s.pressAt >= a.start && s.pressAt < a.at - cfg.parryActiveMs;
+      a.outcome = 'hit'; a.doneAt = s.t;
+      s.next += 1;
+      s.hitStopLeft = Math.round(HITSTOP[a.kind] * 0.6);
+      s.hearts -= a.finisher ? s.hearts : 1;
+      s.stats.hits += 1;
+      emit('hit', { attack: a, early: early });
+      if (s.hearts <= 0) { s.mode = 'failed'; emit('failed', { attack: a }); }
+    }
+
+    /**
+     * Advances the run by `dt` real milliseconds.
+     *
+     * Rather than adding dt and checking what happened, this walks from one
+     * scheduled moment to the next (a windup starting, an impact, the end of
+     * a grace period, the end of the stage) and sets the clock to exactly
+     * that moment before acting. A 20 fps laptop and a 240 fps monitor
+     * therefore judge the same press the same way.
+     */
+    function update(dt) {
+      if (s.mode === 'title' || !(dt > 0)) return;
+      if (s.mode === 'playing') s.runMs += dt;
+
+      // Serve any freeze first. Hit-stop is real time during which the stage
+      // clock does not move.
+      if (s.hitStopLeft > 0) {
+        var served = Math.min(dt, s.hitStopLeft);
+        s.hitStopLeft -= served; dt -= served;
+        if (dt <= 0) return;
+      }
+
+      var target = s.t + dt;
+      while (s.mode === 'playing') {
+        var a = s.attacks[s.next];
+        var w = s.windups[s.nextWindup];
+        var tImpact = a ? (a.graced ? a.at + cfg.lateGraceMs : a.at) : s.endAt;
+        var tWindup = w ? w.start : Infinity;
+
+        if (tWindup <= tImpact && tWindup <= target) {
+          // Only tells the shell to play a cue. Nothing is decided here.
+          s.t = Math.max(s.t, tWindup);
+          s.nextWindup += 1;
+          emit('windup', { attack: w });
+          continue;
+        }
+        if (tImpact > target) break;
+        s.t = tImpact;
+
+        if (!a) {
+          // Stage complete.
+          if (s.stage + 1 >= STAGES.length) { s.mode = 'won'; emit('won', {}); break; }
+          var left = target - s.t;
+          startStage(s.stage + 1, false);
+          target = left; // the new stage's clock starts at 0
+          continue;
+        }
+        if (!a.graced) {
+          if (covers(a)) resolveParry(a);
+          else if (cfg.lateGraceMs > 0) a.graced = true;
+          else resolveHit(a);
+        } else {
+          // press() resolves a good late press the moment it arrives, so
+          // getting here normally means a hit. Checked again because a press
+          // can be stamped slightly ahead of the clock (see press()).
+          if (covers(a)) resolveParry(a); else resolveHit(a);
+        }
+
+        // If that moment started a freeze, the rest of this frame is spent
+        // frozen instead of moving the clock.
+        if (s.hitStopLeft > 0) {
+          var rest = target - s.t;
+          var used = Math.min(rest, s.hitStopLeft);
+          s.hitStopLeft -= used;
+          target = s.t + (rest - used);
+        }
+      }
+      // After a failure or the win the clock keeps running so the last
+      // animation can finish; nothing more is scheduled.
+      if (target > s.t) s.t = target;
+    }
+
+    /**
+     * Registers one parry press. Call once per key-down or tap; the shell
+     * ignores key repeat, which is what makes holding the button useless.
+     *
+     * @param {number} [offsetMs=0] How long after the last update() the press
+     *        really happened. Frames are 7 to 33 ms apart; without this a
+     *        press would be rounded back to the previous frame and timing
+     *        would feel different on slow machines.
+     * @returns {boolean} true if the press started a parry, false if ignored.
+     */
+    function press(offsetMs) {
+      if (s.mode !== 'playing') return false;
+      // During hit-stop the clock is frozen, so there is nothing to add.
+      var when = s.t + (s.hitStopLeft > 0 ? 0 : Math.max(0, offsetMs || 0));
+      if (when < s.lockedUntil) {
+        // Ignoring the press, rather than restarting the window, is the
+        // anti-mash rule.
+        emit('locked', {});
+        return false;
+      }
+      s.pressAt = when;
+      s.lockedUntil = when + cfg.parryActiveMs + cfg.parryCooldownMs;
+      emit('parryStart', {});
+      var a = s.attacks[s.next];
+      if (a && a.graced && covers(a)) resolveParry(a);
+      return true;
+    }
+
+    return { state: s, startStage: startStage, update: update, press: press };
+  }
+
+  // globalThis so the same block runs in a browser and under Node for tests.
+  globalThis.MoonParry = { CFG: CFG, STAGES: STAGES, HITSTOP: HITSTOP, createRun: createRun };
+})();
+</script>
+
+<script>
+/* ==========================================================================
+ * SHELL: input, drawing, sound. Nothing here decides a parry.
+ *
+ * How scale is sold, since that is the point of the prototype:
+ *   - The frog never changes size in the world. The CAMERA pulls back each
+ *     stage, so the frog shrinks on screen while the attackers fill it.
+ *   - Earlier attackers stay where they fell, so the knight is visible as a
+ *     speck next to the giant.
+ *   - Hit-stop, screen shake, flash and sound pitch all scale with the
+ *     attack's "power".
+ *   - The sky goes from midday to night, and the moon sits quietly in it from
+ *     the first second.
+ * ========================================================================== */
+(function () {
+  'use strict';
+  var MP = window.MoonParry, CFG = MP.CFG, STAGES = MP.STAGES;
+  var canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+  var W = 960, H = 540; // logical size; the backing store is scaled for sharp text
+
+  // Effect size per attack kind. 1 = the sword. Drives sparks, flash, shake
+  // and how low the sounds go.
+  var POWER = { sword: 1, arrow: 0.8, club: 2.6, fist: 2.6, stomp: 3.6, meteor: 1.6, moon: 6 };
+
+  // Camera per stage. `zoom` is screen pixels per world unit; (ax, ay) is
+  // where the frog's feet sit on screen. The frog is about 60 units wide, so
+  // it goes from 120 px (sword) to about 10 px (moon).
+  var CAMS = [
+    { zoom: 2.0, ax: 250, ay: 440 },
+    { zoom: 1.0, ax: 150, ay: 440 },
+    { zoom: 0.42, ax: 170, ay: 450 },
+    { zoom: 0.16, ax: 430, ay: 455 }
+  ];
+  // Sky top, sky bottom and ground colour per stage, blended as the camera moves.
+  var SKIES = [
+    [[108, 178, 232], [196, 228, 246], [96, 160, 84]],
+    [[86, 140, 214], [236, 214, 170], [88, 142, 78]],
+    [[70, 58, 120], [232, 132, 92], [62, 100, 72]],
+    [[8, 10, 30], [30, 28, 66], [28, 50, 52]]
+  ];
+
+  var opt = { ring: true, shake: true, auto: false, muted: false };
+  var run = MP.createRun(CFG, { onEvent: onEvent });
+  var s = run.state;
+
+  var cam = { zoom: 2, ax: 250, ay: 440 };
+  var skyPos = 0;               // fractional stage index the sky has reached
+  var fx = { sparks: [], rings: [], popups: [], flash: 0, shake: 0, hurt: 0 };
+  var failedAt = 0, wonAt = 0;  // real timestamps, so a stray press cannot skip a screen
+  var lastFrame = performance.now();
+  var decoArrows = [];          // harmless arrows for the volley, purely for spectacle
+
+  /* ---------------------------- sound ---------------------------------- */
+  // Synthesised beeps only, so there is no audio to license or credit.
+  var actx = null, master = null;
+  function ensureAudio() {
+    // Browsers only allow audio after a user gesture, so this is called from
+    // the first key or tap rather than at load.
+    if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
+    var AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    actx = new AC(); master = actx.createGain();
+    master.gain.value = opt.muted ? 0 : 0.5; master.connect(actx.destination);
+  }
+  /** One tone sliding from f0 to f1 Hz over `dur` seconds. */
+  function tone(type, f0, f1, dur, gain, delay) {
+    if (!actx) return;
+    var t0 = actx.currentTime + (delay || 0);
+    var o = actx.createOscillator(), g = actx.createGain();
+    o.type = type; o.frequency.setValueAtTime(f0, t0);
+    o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t0 + dur);
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(gain, t0 + Math.min(0.02, dur / 4));
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    o.connect(g); g.connect(master); o.start(t0); o.stop(t0 + dur + 0.05);
+  }
+  var sfx = {
+    // The parry "ting" stays the same small sound every time while a boom
+    // underneath grows with the attack. Tiny shield, huge consequence.
+    parry: function (p, perfect) {
+      tone('square', 1900, 1500, 0.16, 0.12); tone('triangle', 2900, 2500, 0.28, 0.12);
+      if (perfect) tone('sine', 3900, 3900, 0.4, 0.09, 0.03);
+      if (p > 1.2) { tone('sine', 220 / p + 40, 30, 0.25 + p * 0.12, 0.5); tone('sawtooth', 160 / p + 30, 25, 0.2 + p * 0.1, 0.2); }
+    },
+    hit: function (p) { tone('sine', 170 / Math.sqrt(p), 40, 0.25 + p * 0.06, 0.5); tone('sawtooth', 95, 40, 0.16, 0.18); },
+    whiff: function () { tone('sine', 500, 300, 0.06, 0.07); },
+    locked: function () { tone('square', 140, 120, 0.04, 0.04); },
+    windup: function (a) {
+      var d = a.windup / 1000;
+      if (a.kind === 'sword') tone('triangle', 320, 520, 0.09, 0.13);
+      else if (a.kind === 'arrow') tone('triangle', 700, 900, 0.07, 0.07, (a.windup - a.flight) / 1000);
+      else if (a.kind === 'meteor') tone('sawtooth', 900, 200, d, 0.05);
+      else if (a.kind === 'moon') { tone('sawtooth', 38, 120, d, 0.22); tone('sine', 60, 240, d, 0.18); }
+      else tone('sawtooth', 70, 130, d * 0.9, 0.12); // giant: a low groan for the whole raise
+    },
+    stage: function () { tone('triangle', 392, 392, 0.12, 0.12); tone('triangle', 523, 523, 0.2, 0.12, 0.12); },
+    failed: function () { [330, 262, 196].forEach(function (f, i) { tone('triangle', f, f, 0.3, 0.16, 0.3 + i * 0.16); }); },
+    won: function () { [523, 659, 784, 1047, 1319].forEach(function (f, i) { tone('triangle', f, f, 0.3, 0.16, 0.4 + i * 0.12); }); }
+  };
+
+  /* ---------------------------- helpers -------------------------------- */
+  function lerp(a, b, k) { return a + (b - a) * k; }
+  function clamp01(v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
+  function easeOut(q) { q = clamp01(q); return 1 - (1 - q) * (1 - q); }
+  function rgb(c) { return 'rgb(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ')'; }
+  function mix(a, b, k) { return [lerp(a[0], b[0], k), lerp(a[1], b[1], k), lerp(a[2], b[2], k)]; }
+  /** World position to screen position, for effects drawn in screen space. */
+  function toScreen(x, y) { return { x: cam.ax + x * cam.zoom, y: cam.ay + y * cam.zoom }; }
+  function frogScreen() { return toScreen(12, -30); }
+  function ofKind(kind) { return s.attacks.filter(function (a) { return a.kind === kind; }); }
+  function stageDone() { return s.next >= s.attacks.length; }
+  function lastAt() { return s.attacks.length ? s.attacks[s.attacks.length - 1].doneAt : 0; }
+
+  /**
+   * Describes where a repeating strike (sword, club, fist) is in its motion,
+   * as two numbers a limb can be posed from:
+   *   w: 0 = resting, 1 = fully wound up
+   *   k: 0 = not swinging, 1 = at the point of impact
+   * pose = lerp(lerp(rest, woundUp, w), impact, k)
+   *
+   * The raise takes nearly the whole windup and the swing only the last
+   * `swingMs`, because the raise is what the player reads; a slow swing
+   * would make the impact moment mushy.
+   */
+  function strike(list, swingMs) {
+    var cur = null, prev = null;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].outcome) prev = list[i];
+      else { if (s.t >= list[i].start) cur = list[i]; break; }
+    }
+    var w = 0, k = 0, since = prev ? s.t - prev.doneAt : 1e9;
+    if (prev) {
+      if (prev.outcome === 'parried') {
+        // Knocked straight back to the wound-up pose, then sags to rest.
+        k = 1 - clamp01(since / 90);
+        w = 1 - clamp01((since - 90) / 450);
+      } else {
+        // Follows through, then withdraws.
+        k = 1 - clamp01((since - 150) / 300);
+      }
+    }
+    if (cur) {
+      var sw = Math.min(swingMs, cur.windup * 0.25), raiseEnd = cur.at - sw;
+      // max() so a combo's second raise continues from wherever the recoil
+      // left the limb instead of snapping to rest first.
+      if (s.t < raiseEnd) { w = Math.max(w, easeOut((s.t - cur.start) / (raiseEnd - cur.start))); }
+      else { w = 1; var q = clamp01((s.t - raiseEnd) / sw); k = q * q; }
+    }
+    return { w: w, k: k, cur: cur, since: since, prev: prev };
+  }
+  function pose(rest, up, hit, st) { return lerp(lerp(rest, up, st.w), hit, st.k); }
+
+  /* ---------------------------- events --------------------------------- */
+  function burst(x, y, n, speed, color) {
+    for (var i = 0; i < n; i++) {
+      var ang = Math.random() * Math.PI * 2, v = speed * (0.3 + Math.random() * 0.7);
+      fx.sparks.push({ x: x, y: y, vx: Math.cos(ang) * v, vy: Math.sin(ang) * v - speed * 0.2, life: 1, color: color });
+    }
+  }
+  function popup(text, color, size) { fx.popups.push({ text: text, color: color, size: size || 26, life: 1 }); }
+
+  function onEvent(name, d) {
+    var p = d.attack ? POWER[d.attack.kind] : 1, f = frogScreen();
+    if (name === 'stage') {
+      fx.popups.length = 0; decoArrows.length = 0; sfx.stage();
+    } else if (name === 'windup') {
+      sfx.windup(d.attack);
+    } else if (name === 'parryStart') {
+      sfx.whiff();
+    } else if (name === 'locked') {
+      sfx.locked();
+    } else if (name === 'parried') {
+      sfx.parry(p, d.perfect);
+      burst(f.x, f.y - 8, Math.round(10 + p * 14), 220 + p * 160, '#ffe9a3');
+      // Several rings for the big ones: one ring reads as "a hit", a stack
+      // of them reads as a shockwave.
+      for (var i = 0; i < Math.ceil(p); i++) fx.rings.push({ x: f.x, y: f.y, r: 10 + i * 14, vr: 500 + p * 260 + i * 120, life: 1, w: 2 + p });
+      fx.flash = Math.max(fx.flash, Math.min(0.9, 0.12 * p));
+      fx.shake = Math.max(fx.shake, 3 + p * 5);
+      popup(d.perfect ? 'PERFECT!' : 'PARRY!', d.perfect ? '#fff3b0' : '#ffffff', 22 + p * 9);
+      if (d.attack.kind === 'moon' && d.attack.finisher) popup('', '#fff', 1);
+    } else if (name === 'hit') {
+      sfx.hit(p);
+      burst(f.x, f.y, 12, 200, '#ff7a6b');
+      fx.hurt = 1; fx.shake = Math.max(fx.shake, 4 + p * 3);
+      popup(d.early ? 'TOO EARLY' : 'OUCH', '#ff8f80', 24);
+    } else if (name === 'failed') {
+      failedAt = performance.now(); sfx.failed();
+    } else if (name === 'won') {
+      wonAt = performance.now(); sfx.won();
+    }
+  }
+
+  /* ---------------------------- input ---------------------------------- */
+  /** The one button. Starts, parries, retries or restarts depending on mode. */
+  function action() {
+    ensureAudio();
+    var now = performance.now();
+    if (s.mode === 'title') run.startStage(0, true);
+    else if (s.mode === 'playing') run.press(now - lastFrame);
+    // The short delays stop a press aimed at the attack that just landed
+    // from instantly dismissing the screen that explains what happened.
+    else if (s.mode === 'failed' && now - failedAt > 700) { s.stats.retries += 1; run.startStage(s.stage, false); }
+    else if (s.mode === 'won' && now - wonAt > 2500) run.startStage(0, true);
+  }
+  function jump(i) {
+    ensureAudio();
+    run.startStage(i, true);
+    // Jumping is a test tool, so skip the camera glide and show the stage now.
+    var c = CAMS[i]; cam.zoom = c.zoom; cam.ax = c.ax; cam.ay = c.ay; skyPos = i;
+  }
+  function setMuted(m) {
+    opt.muted = m; if (master) master.gain.value = m ? 0 : 0.5;
+    document.getElementById('mute').textContent = 'Sound: ' + (m ? 'off' : 'on');
+  }
+  window.addEventListener('keydown', function (e) {
+    if (e.repeat) return; // holding the key must not parry again
+    if (e.code === 'Space' || e.code === 'Enter') { e.preventDefault(); action(); }
+    else if (e.key === 'r' || e.key === 'R') jump(0);
+    else if (e.key === 'm' || e.key === 'M') setMuted(!opt.muted);
+    else if (e.key >= '1' && e.key <= '4') jump(Number(e.key) - 1);
+  });
+  canvas.addEventListener('pointerdown', function (e) { e.preventDefault(); action(); });
+  // blur() after each click so Space goes back to parrying instead of
+  // pressing the focused button again.
+  document.getElementById('restart').addEventListener('click', function (e) { jump(0); e.currentTarget.blur(); });
+  document.getElementById('mute').addEventListener('click', function (e) { setMuted(!opt.muted); e.currentTarget.blur(); });
+  Array.prototype.forEach.call(document.querySelectorAll('[data-stage]'), function (b) {
+    b.addEventListener('click', function () { jump(Number(b.dataset.stage)); b.blur(); });
+  });
+  ['ring', 'shake', 'auto'].forEach(function (id) {
+    var el = document.getElementById(id);
+    el.addEventListener('change', function () { opt[id] = el.checked; el.blur(); });
+  });
+
+  /* ---------------------------- drawing -------------------------------- */
+  function fitCanvas() {
+    // Match the backing store to the displayed size so shapes and text stay
+    // sharp on high-density screens; all drawing still uses 960 x 540.
+    var dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = W * dpr; canvas.height = H * dpr;
+  }
+  window.addEventListener('resize', fitCanvas); fitCanvas();
+  function scale() { return canvas.width / W; }
+  function screenSpace(sx, sy) { var k = scale(); ctx.setTransform(k, 0, 0, k, (sx || 0) * k, (sy || 0) * k); }
+  function worldSpace(sx, sy) { var k = scale(); ctx.setTransform(k * cam.zoom, 0, 0, k * cam.zoom, (cam.ax + sx) * k, (cam.ay + sy) * k); }
+  function circle(x, y, r) { ctx.beginPath(); ctx.arc(x, y, Math.max(0, r), 0, Math.PI * 2); }
+  function oval(x, y, rx, ry) { ctx.beginPath(); ctx.ellipse(x, y, Math.max(0, rx), Math.max(0, ry), 0, 0, Math.PI * 2); }
+  function rrect(x, y, w, h, r) {
+    ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
+  }
+  function limb(x0, y0, x1, y1, width, color) {
+    ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+  }
+
+  // Fixed star and crater positions so they do not flicker between frames.
+  var STARS = []; for (var i = 0; i < 70; i++) STARS.push([(i * 137.5) % W, (i * 71.3) % 380, 0.6 + (i % 3) * 0.5]);
+  var CRATERS = [[-0.35, -0.3, 0.2], [0.3, -0.1, 0.26], [-0.1, 0.38, 0.17], [0.42, 0.42, 0.11], [-0.55, 0.2, 0.1], [0.05, -0.6, 0.12]];
+  var MOON_REST = { x: 700, y: 96, r: 44 };
+  var MOON_BOUNCE = { x: 600, y: 130, r: 112 };
+
+  function drawSky(sx, sy) {
+    screenSpace();
+    var i = Math.min(SKIES.length - 2, Math.floor(skyPos)), k = clamp01(skyPos - i);
+    var top = mix(SKIES[i][0], SKIES[i + 1][0], k), bot = mix(SKIES[i][1], SKIES[i + 1][1], k);
+    var g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, rgb(top)); g.addColorStop(0.8, rgb(bot));
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    var night = clamp01(skyPos - 2);
+    if (night > 0) {
+      ctx.fillStyle = '#fff';
+      STARS.forEach(function (st) { ctx.globalAlpha = night * (0.4 + 0.3 * st[2]); ctx.fillRect(st[0], st[1], st[2], st[2]); });
+      ctx.globalAlpha = 1;
+    }
+  }
+  function drawGround(sx, sy) {
+    screenSpace(sx, sy);
+    var i = Math.min(SKIES.length - 2, Math.floor(skyPos)), k = clamp01(skyPos - i);
+    var c = mix(SKIES[i][2], SKIES[i + 1][2], k);
+    ctx.fillStyle = rgb(c); ctx.fillRect(-40, cam.ay, W + 80, H - cam.ay + 40);
+    ctx.fillStyle = rgb(mix(c, [0, 0, 0], 0.25)); ctx.fillRect(-40, cam.ay, W + 80, 4);
+  }
+
+  /**
+   * Where the moon is right now, in screen pixels. The moon is posed in
+   * screen space, not world space, because at true scale it would need a
+   * camera so far back the frog would be invisible; what matters is that it
+   * ends up filling the screen.
+   */
+  function moonPose() {
+    var f = toScreen(12, -58);
+    var R = 330, impact = { x: f.x, y: f.y - R, r: R, rattle: 0 };
+    if (s.stage !== 3 || s.mode === 'title') return { x: MOON_REST.x, y: MOON_REST.y, r: MOON_REST.r, rattle: 0 };
+    var moons = ofKind('moon'), prev = null, cur = null, n = 0;
+    for (var i = 0; i < moons.length; i++) {
+      if (moons[i].outcome) { prev = moons[i]; n = i + 1; }
+      else { if (s.t >= moons[i].start) cur = moons[i]; break; }
+    }
+    var from = n === 0 ? MOON_REST : MOON_BOUNCE;
+    if (cur) {
+      var p = clamp01((s.t - cur.start) / cur.windup);
+      // First quarter: it shudders in place. That is the "windup" the player
+      // reads before anything moves. Then it falls, slowly at first and very
+      // fast at the end, like something heavy.
+      var e = Math.pow(clamp01((p - 0.25) / 0.75), 2.4);
+      return { x: lerp(from.x, impact.x, e), y: lerp(from.y, impact.y, e), r: lerp(from.r, impact.r, e), rattle: p < 0.25 ? 3 : 0 };
+    }
+    if (prev) {
+      var since = s.t - prev.doneAt;
+      if (prev.finisher && prev.outcome === 'parried') {
+        // Sent back where it came from, shrinking to a point.
+        var q = easeOut(since / 1500);
+        return { x: lerp(impact.x, 790, q), y: lerp(impact.y, 60, q), r: lerp(impact.r, 2, q), rattle: 0, gone: q >= 1 };
+      }
+      if (prev.finisher) return impact; // it landed; the failure screen covers the rest
+      var b = easeOut(since / 900);
+      return { x: lerp(impact.x, MOON_BOUNCE.x, b), y: lerp(impact.y, MOON_BOUNCE.y, b), r: lerp(impact.r, MOON_BOUNCE.r, b), rattle: 0 };
+    }
+    return { x: from.x, y: from.y, r: from.r, rattle: 0 };
+  }
+
+  function drawMoon(sx, sy) {
+    var m = moonPose();
+    // In the early stages the moon is far background and should not shake
+    // with the foreground; in its own stage it shakes with everything else.
+    screenSpace(s.stage === 3 ? sx : 0, s.stage === 3 ? sy : 0);
+    var jx = m.rattle ? (Math.random() - 0.5) * m.rattle * 2 : 0;
+    var x = m.x + jx, y = m.y, r = m.r;
+    if (m.gone) {
+      // A twinkle where it vanished.
+      var tw = 6 + Math.sin(performance.now() / 120) * 3;
+      ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(x - tw, y); ctx.lineTo(x + tw, y); ctx.moveTo(x, y - tw); ctx.lineTo(x, y + tw); ctx.stroke();
+      return;
+    }
+    var falling = s.stage === 3 && r > MOON_BOUNCE.r + 4;
+    if (falling) {
+      // Heat glow on the leading edge, stronger the closer it gets.
+      var heat = clamp01((r - MOON_BOUNCE.r) / 200);
+      var g = ctx.createRadialGradient(x, y + r * 0.2, r * 0.8, x, y + r * 0.2, r * 1.25);
+      g.addColorStop(0, 'rgba(255,150,60,' + (0.55 * heat) + ')'); g.addColorStop(1, 'rgba(255,120,40,0)');
+      ctx.fillStyle = g; circle(x, y + r * 0.2, r * 1.25); ctx.fill();
+    }
+    ctx.globalAlpha = 0.45 + 0.55 * clamp01(skyPos - 1); // pale by day, solid by night
+    ctx.fillStyle = '#e9e6d8'; circle(x, y, r); ctx.fill();
+    ctx.fillStyle = '#c9c5b4';
+    CRATERS.forEach(function (c) { circle(x + c[0] * r, y + c[1] * r, c[2] * r); ctx.fill(); });
+    // One more crack for each time it has been parried.
+    var cracks = ofKind('moon').filter(function (a) { return a.outcome === 'parried'; }).length;
+    if (s.stage === 3 && cracks) {
+      ctx.strokeStyle = '#5b5848'; ctx.lineWidth = Math.max(1, r * 0.02); ctx.lineJoin = 'round';
+      for (var c = 0; c < cracks; c++) {
+        var a0 = 1.2 + c * 0.9;
+        ctx.beginPath(); ctx.moveTo(x + Math.cos(a0) * r, y + Math.sin(a0) * r);
+        ctx.lineTo(x + Math.cos(a0 + 0.3) * r * 0.6, y + Math.sin(a0 + 0.3) * r * 0.6);
+        ctx.lineTo(x + Math.cos(a0 - 0.2) * r * 0.35, y + Math.sin(a0 - 0.2) * r * 0.35);
+        ctx.lineTo(x + Math.cos(a0 + 0.5) * r * 0.1, y + Math.sin(a0 + 0.5) * r * 0.1);
+        ctx.stroke();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawMeteors(sx, sy) {
+    screenSpace(sx, sy);
+    var f = frogScreen();
+    ofKind('meteor').forEach(function (a) {
+      if (s.t < a.start) return;
+      // Remember where the moon was when this rock broke off, so the streak
+      // stays straight even if the moon moves afterwards.
+      if (a._sx === undefined) { var m = moonPose(); a._sx = m.x - m.r * 0.5; a._sy = m.y + m.r * 0.6; }
+      var x, y;
+      if (!a.outcome) {
+        var p = clamp01((s.t - a.start) / a.windup), e = p * p * 0.6 + p * 0.4;
+        x = lerp(a._sx, f.x, e); y = lerp(a._sy, f.y - 6, e);
+        var tx = lerp(a._sx, f.x, Math.max(0, e - 0.12)), ty = lerp(a._sy, f.y - 6, Math.max(0, e - 0.12));
+        limb(tx, ty, x, y, 5, 'rgba(255,170,80,0.7)');
+      } else if (a.outcome === 'parried') {
+        var d = (s.t - a.doneAt) / 1000; if (d > 1.2) return;
+        x = f.x - 260 * d; y = f.y - 6 - 520 * d + 300 * d * d;
+      } else return;
+      ctx.fillStyle = '#ffd089'; circle(x, y, 7); ctx.fill();
+      ctx.fillStyle = '#8a6a4a'; circle(x, y, 4.5); ctx.fill();
+    });
+  }
+
+  /** The hero: a frog with a small round shield, built from ovals. */
+  function drawFrog() {
+    var parrying = s.mode === 'playing' && s.t - s.pressAt < CFG.parryActiveMs;
+    var squash = 1 - 0.3 * fx.hurt;
+    ctx.save(); ctx.scale(1, squash);
+    var skin = fx.hurt > 0.5 ? '#e0705f' : '#5fbf4a', dark = fx.hurt > 0.5 ? '#b5493b' : '#3f8f34';
+    ctx.fillStyle = dark; oval(-14, -8, 17, 9); ctx.fill();            // back leg
+    ctx.fillStyle = skin; oval(0, -24, 27, 23); ctx.fill();            // body
+    ctx.fillStyle = '#d9efb6'; oval(7, -17, 15, 14); ctx.fill();       // belly
+    ctx.fillStyle = dark; oval(16, -3, 12, 5); ctx.fill();             // front foot
+    [[2, -47], [20, -44]].forEach(function (e) {                       // eyes sit on top of the head
+      ctx.fillStyle = skin; circle(e[0], e[1], 10); ctx.fill();
+      ctx.fillStyle = '#fff'; circle(e[0] + 1, e[1] - 1, 6.5); ctx.fill();
+      // Pupils look up in the later stages, where the threat comes from above.
+      ctx.fillStyle = '#1c2a18'; circle(e[0] + 3, e[1] - (s.stage >= 2 ? 4 : 1), 3); ctx.fill();
+    });
+    ctx.strokeStyle = '#2c5e25'; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(14, -30, 9, 0.3, 2.0); ctx.stroke(); // mouth
+    // The shield is deliberately the same tiny size against everything.
+    var hx = parrying ? (s.stage >= 2 ? 20 : 34) : 30, hy = parrying ? (s.stage >= 2 ? -66 : -42) : -22;
+    limb(14, -24, hx, hy, 6, dark);
+    if (parrying) { ctx.fillStyle = 'rgba(255,240,170,0.5)'; circle(hx, hy, 21); ctx.fill(); }
+    ctx.fillStyle = '#8a5a2b'; circle(hx, hy, 14); ctx.fill();
+    ctx.fillStyle = '#c99a4e'; circle(hx, hy, 10); ctx.fill();
+    ctx.fillStyle = '#e9d9a8'; circle(hx, hy, 3.5); ctx.fill();
+    ctx.restore();
+  }
+
+  function drawKnight() {
+    var list = s.stage === 0 ? ofKind('sword') : [];
+    // After the last swing the knight keels over, and stays there for the
+    // rest of the run as a scale reference.
+    var fall = s.stage > 0 ? 1 : (s.mode !== 'title' && stageDone() ? clamp01((s.t - lastAt() - 250) / 700) : 0);
+    ctx.save(); ctx.translate(122, 0); ctx.rotate(fall * Math.PI / 2); ctx.translate(-122, 0);
+    ctx.fillStyle = '#6d7686'; rrect(102, -30, 14, 30, 4); ctx.fill(); rrect(126, -30, 14, 30, 4); ctx.fill(); // legs
+    ctx.fillStyle = '#9aa3b5'; rrect(98, -74, 46, 50, 10); ctx.fill();                                           // body
+    ctx.fillStyle = '#b8c0cf'; circle(121, -88, 16); ctx.fill();                                                 // helmet
+    ctx.fillStyle = '#2a2f3a'; ctx.fillRect(106, -92, 18, 5);                                                    // visor
+    ctx.fillStyle = '#d6524a'; oval(124, -106, 5, 9); ctx.fill();                                                // plume
+    if (s.stage === 0) {
+      // Angles in degrees; 0 points right, negative is up. Rest: sword held
+      // up and forward. Wound up: pulled back over the shoulder. Impact:
+      // level, pointing at the frog. The 91-unit reach is the distance from
+      // the shoulder to the frog's head, so the blade visibly arrives.
+      var st = strike(list, 130);
+      var deg = pose(-120, -40, -187.6, st) + (st.cur && st.k === 0 ? Math.sin(s.t / 22) * 2.5 * st.w : 0);
+      var a = deg * Math.PI / 180, px = 104, py = -56;
+      ctx.save(); ctx.translate(px, py); ctx.rotate(a);
+      ctx.fillStyle = '#e8edf5'; ctx.fillRect(14, -3, 77, 6);
+      ctx.beginPath(); ctx.moveTo(91, -3); ctx.lineTo(98, 0); ctx.lineTo(91, 3); ctx.fill();
+      ctx.fillStyle = '#c9a24a'; ctx.fillRect(10, -9, 5, 18);
+      ctx.fillStyle = '#6b4a2a'; ctx.fillRect(-2, -3, 12, 6);
+      // A glint at full windup: a second cue that does not rely on the ring.
+      if (st.cur && st.w > 0.9 && st.k === 0) { ctx.fillStyle = '#fff'; circle(88, 0, 5 + Math.sin(s.t / 40) * 2); ctx.fill(); }
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawArchers() {
+    if (s.stage !== 1) return;
+    // When the volley is over they run for it, which also clears the space
+    // the giant is about to stand in.
+    var flee = stageDone() ? Math.max(0, s.t - lastAt() - 300) * 0.9 : 0;
+    var arrows = ofKind('arrow');
+    [620, 690, 760].forEach(function (x, i) {
+      // Bow is drawn while any of this archer's arrows is still on the string.
+      var drawing = arrows.some(function (a) { return a.from === i && !a.outcome && s.t >= a.start && s.t < a.at - a.flight; });
+      var bx = x + flee;
+      ctx.fillStyle = '#4d6b3c'; rrect(bx - 8, -40, 16, 40, 5); ctx.fill();
+      ctx.fillStyle = '#e2b98f'; circle(bx, -48, 8); ctx.fill();
+      ctx.fillStyle = '#3c5530'; ctx.beginPath(); ctx.arc(bx, -50, 9, Math.PI, 0); ctx.fill();
+      ctx.strokeStyle = '#7a5230'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(bx - 10, -34, 18, Math.PI * 0.6, Math.PI * 1.4); ctx.stroke();
+      if (drawing) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(bx - 28, -40); ctx.lineTo(bx, -40); ctx.stroke(); }
+    });
+  }
+
+  function drawArrowShape(x, y, ang, bright) {
+    ctx.save(); ctx.translate(x, y); ctx.rotate(ang);
+    ctx.strokeStyle = bright ? '#fff7d6' : '#a58a63'; ctx.lineWidth = bright ? 4 : 3; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-26, 0); ctx.lineTo(8, 0); ctx.stroke();
+    ctx.fillStyle = bright ? '#ffffff' : '#8b8b8b';
+    ctx.beginPath(); ctx.moveTo(16, 0); ctx.lineTo(6, -5); ctx.lineTo(6, 5); ctx.fill();
+    ctx.fillStyle = '#d6524a'; ctx.fillRect(-28, -4, 8, 8);
+    ctx.restore();
+  }
+  function drawArrows() {
+    if (s.stage !== 1) return;
+    var xs = [620, 690, 760], tx = 16, ty = -34;
+    // Harmless arrows that land around the frog during the final volley.
+    // They are dimmer and thinner than real ones so "many arrows" reads as
+    // spectacle while the ones to parry still stand out.
+    decoArrows.forEach(function (d) {
+      var u = clamp01((s.t - d.t0) / d.flight);
+      var x = lerp(d.x0, d.x1, u), y = lerp(-44, -4, u) - 4 * d.apex * u * (1 - u);
+      var vy = (-4 + 44) - 4 * d.apex * (1 - 2 * u), vx = d.x1 - d.x0;
+      ctx.globalAlpha = 0.75; drawArrowShape(x, y, u >= 1 ? d.stuck : Math.atan2(vy, vx), false); ctx.globalAlpha = 1;
+    });
+    ofKind('arrow').forEach(function (a) {
+      var rel = a.at - a.flight, x0 = xs[a.from] - 14;
+      if (s.t < rel) return;
+      if (!a.outcome) {
+        // A simple arc: straight-line travel plus a hump of height `apex`.
+        var u = clamp01((s.t - rel) / a.flight);
+        var x = lerp(x0, tx, u), y = lerp(-40, ty, u) - 4 * a.apex * u * (1 - u);
+        var vy = (ty + 40) - 4 * a.apex * (1 - 2 * u);
+        drawArrowShape(x, y, Math.atan2(vy, tx - x0), true);
+      } else if (a.outcome === 'parried') {
+        // Deflected arrows spin away up and back so the player sees the result.
+        var d = (s.t - a.doneAt) / 1000; if (d > 1.1) return;
+        drawArrowShape(tx - 160 * d, ty - 420 * d + 520 * d * d, -2.2 + d * 14, true);
+      }
+    });
+  }
+  function spawnDecoArrows() {
+    // Added once the volley's first arrow is loosed. Landing spots avoid the
+    // 90 units around the frog so none of them looks like a hit.
+    for (var i = 0; i < 26; i++) {
+      var x1 = 90 + Math.random() * 470;
+      decoArrows.push({ t0: 17500 + Math.random() * 3000, flight: 800 + Math.random() * 400, x0: 600 + Math.random() * 170, x1: x1, apex: 140 + Math.random() * 160, stuck: 1.9 + Math.random() * 0.5 });
+    }
+  }
+
+  function drawGiant() {
+    if (s.stage < 2) return;
+    var live = s.stage === 2;
+    // Walks in from off screen during the stage title, so the first thing
+    // the player learns about the giant is how much room it takes up.
+    var enter = live ? (1 - easeOut(s.t / 2400)) * 1100 : 0;
+    var stomp = ofKind('stomp')[0];
+    // After the stomp is parried it topples backwards and stays down.
+    var topple = !live ? 1 : (stomp && stomp.outcome === 'parried' ? clamp01((s.t - stomp.doneAt - 200) / 1300) : 0);
+    topple = topple * topple; // slow start, fast finish, like something tall falling
+    var skin = '#7f9c92', shade = '#5f7b72', cloth = '#6b5a7a';
+    ctx.save(); ctx.translate(700 + enter, 0); ctx.rotate(topple * Math.PI / 2); ctx.translate(-700, 0);
+
+    // Rear arm: the fist. Straight punch from a pulled-back position.
+    var fs = strike(live ? ofKind('fist') : [], 200);
+    var fx0 = pose(800, 930, 50, fs), fy0 = pose(-440, -720, -62, fs);
+    limb(770, -730, fx0, fy0, 84, shade);
+    ctx.fillStyle = shade; circle(fx0, fy0, 78); ctx.fill();
+
+    // Legs. The front one does the stomp: lift, carry over the frog, hover,
+    // then drop in the last 220 ms. The hover is the tell.
+    var foot = { x: 600, y: 0 };
+    if (live && stomp && s.t >= stomp.start) {
+      if (!stomp.outcome) {
+        var p = clamp01((s.t - stomp.start) / stomp.windup), drop = 220 / stomp.windup;
+        if (p < 0.35) { var q = easeOut(p / 0.35); foot = { x: lerp(600, 420, q), y: lerp(0, -440, q) }; }
+        else if (p < 1 - drop) { var q2 = easeOut((p - 0.35) / (0.65 - drop)); foot = { x: lerp(420, 40, q2), y: -440 + Math.sin(s.t / 60) * 6 }; }
+        else { var q3 = (p - (1 - drop)) / drop; foot = { x: 40, y: lerp(-440, -60, q3 * q3) }; }
+      } else if (stomp.outcome === 'parried') {
+        var u = clamp01((s.t - stomp.doneAt) / 500); foot = { x: lerp(40, 520, u), y: lerp(-60, -520, easeOut(u)) };
+      } else foot = { x: 40, y: -60 };
+    }
+    limb(690, -430, 700, -40, 96, shade); ctx.fillStyle = shade; rrect(630, -70, 200, 70, 24); ctx.fill();
+    limb(610, -430, foot.x + 60, foot.y - 80, 96, skin); ctx.fillStyle = skin; rrect(foot.x - 90, foot.y - 80, 250, 80, 26); ctx.fill();
+
+    ctx.fillStyle = skin; rrect(520, -810, 270, 420, 70); ctx.fill();   // torso
+    ctx.fillStyle = cloth; rrect(520, -520, 270, 150, 40); ctx.fill();  // loincloth
+    ctx.fillStyle = skin; circle(650, -900, 100); ctx.fill();           // head
+    ctx.fillStyle = '#fff'; circle(620, -915, 34); ctx.fill();          // one eye, looking down at the frog
+    ctx.fillStyle = '#20242c'; circle(606, -902, 15); ctx.fill();
+    ctx.strokeStyle = shade; ctx.lineWidth = 16; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(575, -962); ctx.lineTo(665, -946); ctx.stroke(); // brow
+
+    // Front arm: the club. 869 units is the distance from this shoulder to
+    // the frog's head, so at the impact angle the club's end is on the frog.
+    var cs = strike(live ? ofKind('club') : [], 260);
+    var deg = pose(-110, -55, -232.6, cs) + (cs.cur && cs.k === 0 ? Math.sin(s.t / 30) * 1.5 * cs.w : 0);
+    var a = deg * Math.PI / 180, cx = Math.cos(a), cy = Math.sin(a), sx = 540, sy = -740;
+    limb(sx, sy, sx + cx * 420, sy + cy * 420, 90, skin);
+    limb(sx + cx * 380, sy + cy * 380, sx + cx * 820, sy + cy * 820, 120, '#7a5230');
+    limb(sx + cx * 560, sy + cy * 560, sx + cx * 800, sy + cy * 800, 150, '#8f6238');
+    ctx.restore();
+  }
+
+  /** Dark patch under whatever is about to land from above. Screen space. */
+  function drawShadows(sx, sy) {
+    screenSpace(sx, sy);
+    var f = toScreen(12, 0), a = s.attacks[s.next];
+    if (!a || s.t < a.start || s.mode !== 'playing') return;
+    if (a.kind !== 'club' && a.kind !== 'stomp' && a.kind !== 'moon') return;
+    var p = clamp01((s.t - a.start) / a.windup), big = a.kind === 'moon' ? 300 : 70;
+    ctx.fillStyle = 'rgba(0,0,0,' + (0.1 + 0.3 * p) + ')';
+    oval(f.x, f.y + 3, 14 + big * p, 3 + big * 0.06 * p); ctx.fill();
+  }
+
+  /**
+   * A ring that closes on the frog and touches it at the moment of impact.
+   * Drawn in screen space with a fixed size so it is just as readable when
+   * the frog is 10 pixels tall. It can be switched off to test whether the
+   * attacks are readable on their own, which is what the real game needs.
+   */
+  function drawRings(sx, sy) {
+    if (!opt.ring || s.mode !== 'playing') return;
+    screenSpace(sx, sy);
+    var f = frogScreen(), base = Math.max(16, 34 * cam.zoom);
+    for (var i = s.next; i < s.attacks.length; i++) {
+      var a = s.attacks[i], left = a.at - s.t;
+      // Only the last 700 ms: a ring on screen for a whole 4-second moon
+      // fall would be noise, and the attack itself should carry that part.
+      if (left > 700) break;
+      if (left < -CFG.lateGraceMs) continue;
+      var r = base + Math.max(0, left) * 0.12;
+      ctx.strokeStyle = left <= CFG.parryActiveMs ? '#fff2a8' : 'rgba(255,255,255,0.75)';
+      ctx.lineWidth = left <= CFG.parryActiveMs ? 4 : 2;
+      circle(f.x, f.y, r); ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 1.5; circle(f.x, f.y, base); ctx.stroke();
+  }
+
+  function text(str, x, y, size, color, align) {
+    ctx.font = '700 ' + size + 'px system-ui, sans-serif'; ctx.textAlign = align || 'center';
+    ctx.lineWidth = Math.max(3, size / 7); ctx.strokeStyle = 'rgba(10,12,20,0.85)'; ctx.lineJoin = 'round';
+    ctx.strokeText(str, x, y); ctx.fillStyle = color; ctx.fillText(str, x, y);
+  }
+
+  function drawHud() {
+    screenSpace();
+    var f = frogScreen();
+    if (s.mode === 'title') {
+      text('PARRY UP TO THE MOON', W / 2, 150, 54, '#fff');
+      text('Throwaway escalation test: sword, arrows, a giant, the moon.', W / 2, 192, 20, '#e8ecf5');
+      text('Press SPACE, click or tap to start', W / 2, 250, 26, '#fff2a8');
+      return;
+    }
+    // Hearts use a shape change (filled or hollow) as well as colour.
+    for (var i = 0; i < CFG.hearts; i++) {
+      ctx.fillStyle = '#ff6b6b'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+      circle(28 + i * 26, 28, 9); if (i < s.hearts) ctx.fill(); ctx.stroke();
+    }
+    // One pip per attack in the stage, so players can see how far they are.
+    var n = s.attacks.length, x0 = W / 2 - (n - 1) * 7;
+    s.attacks.forEach(function (a, i) {
+      ctx.fillStyle = a.outcome === 'parried' ? '#ffe28a' : a.outcome === 'hit' ? '#ff6b6b' : 'rgba(255,255,255,0.3)';
+      // Finishers are square so "this one matters" does not depend on colour.
+      if (a.finisher) ctx.fillRect(x0 + i * 14 - 5, 21, 10, 10); else { circle(x0 + i * 14, 26, 4); ctx.fill(); }
+    });
+    text((s.stage + 1) + ' / 4  ' + STAGES[s.stage].name, W - 20, 34, 18, '#fff', 'right');
+    if (opt.auto) text('WATCH MODE', W - 20, 58, 13, '#fff2a8', 'right');
+
+    // Stage title card, during the quiet opening of each stage.
+    if (s.mode === 'playing' && s.t < 2600) {
+      ctx.globalAlpha = clamp01(s.t / 200) * clamp01((2600 - s.t) / 500);
+      text(STAGES[s.stage].name, W / 2, 170, 64, '#fff');
+      text(STAGES[s.stage].line, W / 2, 210, 22, '#e8ecf5');
+      ctx.globalAlpha = 1;
+    }
+    // Once the frog is small, point at it.
+    if (s.stage >= 2 && s.mode === 'playing') {
+      text('YOU', f.x, f.y - 46 - (s.stage === 3 ? 0 : 8), 12, '#fff');
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(f.x - 5, f.y - 42); ctx.lineTo(f.x + 5, f.y - 42); ctx.lineTo(f.x, f.y - 34); ctx.fill();
+    }
+    fx.popups.forEach(function (p) {
+      if (!p.text) return;
+      ctx.globalAlpha = clamp01(p.life * 2);
+      text(p.text, Math.min(W - 160, Math.max(160, f.x + 40)), Math.max(90, f.y - 90 - (1 - p.life) * 50), p.size, p.color);
+      ctx.globalAlpha = 1;
+    });
+
+    if (s.mode === 'failed') {
+      ctx.fillStyle = 'rgba(10,12,20,0.6)'; ctx.fillRect(0, 0, W, H);
+      var a = s.attacks[s.next - 1];
+      var why = a && a.kind === 'moon' ? 'The moon landed. On you.' : a && a.kind === 'stomp' ? 'Flattened.' : 'Out of hearts.';
+      text(why, W / 2, 220, 44, '#fff');
+      text('Press SPACE, click or tap to retry ' + STAGES[s.stage].name.toLowerCase(), W / 2, 270, 22, '#fff2a8');
+    }
+    if (s.mode === 'won') {
+      var since = performance.now() - wonAt;
+      ctx.globalAlpha = clamp01(since / 600);
+      text('YOU PARRIED THE MOON', W / 2, 190, 58, '#fff2a8');
+      var sec = Math.round(s.runMs / 1000);
+      text(s.stats.parries + ' parries, ' + s.stats.perfects + ' perfect, ' + s.stats.hits + ' hits, ' + s.stats.retries + ' retries, ' +
+        Math.floor(sec / 60) + ':' + ('0' + (sec % 60)).slice(-2), W / 2, 236, 20, '#fff');
+      if (since > 2500) text('Press SPACE, click or tap to go again', W / 2, 290, 22, '#e8ecf5');
+      ctx.globalAlpha = 1;
+    }
+  }
+
+  function drawFx(sx, sy) {
+    screenSpace(sx, sy);
+    fx.rings.forEach(function (r) {
+      ctx.globalAlpha = r.life; ctx.strokeStyle = '#fff6c9'; ctx.lineWidth = r.w * r.life + 1; circle(r.x, r.y, r.r); ctx.stroke();
+    });
+    fx.sparks.forEach(function (p) { ctx.globalAlpha = p.life; ctx.fillStyle = p.color; ctx.fillRect(p.x - 2, p.y - 2, 4, 4); });
+    ctx.globalAlpha = 1;
+    if (fx.flash > 0.01) { screenSpace(); ctx.fillStyle = 'rgba(255,255,255,' + fx.flash + ')'; ctx.fillRect(0, 0, W, H); }
+  }
+
+  /* ---------------------------- frame loop ----------------------------- */
+  var decoSpawned = false;
+  function frame(now) {
+    // Cap the step so returning to a background tab does not fast-forward
+    // through several attacks at once.
+    var dt = Math.min(100, now - lastFrame);
+
+    // Watch mode presses a few ms before each impact. It goes through the
+    // same press() as a player, so it shows exactly what a clean run looks
+    // like and doubles as a check that every attack can be parried.
+    if (opt.auto && s.mode === 'playing') {
+      var a = s.attacks[s.next];
+      if (a && !a.graced && a.at - s.t <= dt + 1) run.press(Math.max(0, a.at - s.t - 5));
+    }
+    run.update(dt);
+    lastFrame = now;
+
+    if (s.stage === 1 && s.mode === 'playing') {
+      if (!decoSpawned && s.t > 17400) { spawnDecoArrows(); decoSpawned = true; }
+      if (s.t < 17000) decoSpawned = false;
+    }
+
+    // Camera and sky ease toward the current stage. Time-based (not a fixed
+    // fraction per frame) so the pull-back takes the same time at any fps.
+    var c = CAMS[s.stage], k = 1 - Math.exp(-dt / 420);
+    cam.zoom = lerp(cam.zoom, c.zoom, k); cam.ax = lerp(cam.ax, c.ax, k); cam.ay = lerp(cam.ay, c.ay, k);
+    skyPos = lerp(skyPos, s.stage, k);
+
+    // Effects run on real time so they keep moving through hit-stop.
+    var ds = dt / 1000;
+    fx.sparks.forEach(function (p) { p.x += p.vx * ds; p.y += p.vy * ds; p.vy += 900 * ds; p.life -= ds * 1.6; });
+    fx.rings.forEach(function (r) { r.r += r.vr * ds; r.life -= ds * 1.5; });
+    fx.popups.forEach(function (p) { p.life -= ds * 1.1; });
+    fx.sparks = fx.sparks.filter(function (p) { return p.life > 0; });
+    fx.rings = fx.rings.filter(function (r) { return r.life > 0; });
+    fx.popups = fx.popups.filter(function (p) { return p.life > 0; });
+    fx.flash *= Math.exp(-dt / 140); fx.shake *= Math.exp(-dt / 160); fx.hurt = Math.max(0, fx.hurt - ds * 3);
+
+    // The giant's footsteps as it walks in.
+    if (s.stage === 2 && s.mode === 'playing' && s.t < 2400 && Math.floor(s.t / 600) !== Math.floor((s.t - dt) / 600)) {
+      fx.shake = Math.max(fx.shake, 9); tone('sine', 70, 35, 0.3, 0.4);
+    }
+    var sh = opt.shake ? fx.shake : 0;
+    var sx = (Math.random() - 0.5) * 2 * sh, sy = (Math.random() - 0.5) * 2 * sh;
+
+    drawSky(); drawMoonIf(false, sx, sy);
+    drawGround(sx, sy);
+    drawShadows(sx, sy);
+    worldSpace(sx, sy); drawGiant();
+    worldSpace(sx, sy); drawKnight(); drawArchers(); drawFrog(); drawArrows();
+    drawMoonIf(true, sx, sy);
+    if (s.stage === 3) drawMeteors(sx, sy);
+    drawRings(sx, sy); drawFx(sx, sy); drawHud();
+    requestAnimationFrame(frame);
+  }
+  /**
+   * The moon is drawn behind the ground while it is scenery and in front of
+   * everything once it is the attacker, so it can cover the whole scene.
+   */
+  function drawMoonIf(front, sx, sy) {
+    var attacking = s.stage === 3 && s.mode !== 'title';
+    if (front === attacking) drawMoon(sx, sy);
+  }
+
+  // Test hook: lets an automated check read the state. Not used by the game.
+  window.__moonParry = { run: run, opt: opt, jump: jump };
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
