@@ -11,13 +11,16 @@ for (const path of ['index.html', 'telemetry/session.js', 'telemetry/feedback.js
   await copyFile(new URL(path, source), output);
 }
 
-// The goblin training test is a Godot export, so every file in its folder is public.
-await cp(new URL('goblin-training/', source), new URL('prototype/goblin-training/', assets), { recursive: true });
+// These are Godot exports, so every file in their folders is public.
+const godotGames = ['goblin-training', 'frog-survival'];
+for (const game of godotGames) {
+  await cp(new URL(game + '/', source), new URL('prototype/' + game + '/', assets), { recursive: true });
+}
 
 // Use the same landing page on the bare hostname while keeping its original
 // relative links working on GitHub Pages and under /prototype/.
 const landing = await readFile(new URL('index.html', source), 'utf8');
-const gameLink = new RegExp('href="(' + [...games, 'goblin-training'].join('|') + ')/"', 'g');
+const gameLink = new RegExp('href="(' + [...games, ...godotGames].join('|') + ')/"', 'g');
 await writeFile(new URL('index.html', assets), landing
   .replace(gameLink, 'href="./prototype/$1/"')
   .replaceAll('src="telemetry/', 'src="./prototype/telemetry/'));

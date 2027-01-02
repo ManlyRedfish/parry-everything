@@ -51,9 +51,9 @@ const rogueUpgrades = new Set(['splitter', 'boomerang', 'bullet', 'shock', 'gree
 const rogueHits = new Set(['club', 'arrow', 'pot', 'charge', 'moon']);
 const bossGear = new Set(['none', 'helmet', 'shield', 'gloves']);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-// Every card on the main page, including the two Godot games without stats.
+// Every card on the main page, including the three Godot games without stats.
 // Keep in step with the list in feedback.js.
-const feedbackGames = new Set([...controls.keys(), 'goblin-training', 'frog-parries-the-universe']);
+const feedbackGames = new Set([...controls.keys(), 'goblin-training', 'frog-survival', 'frog-parries-the-universe']);
 const maxFeedbackBytes = 32 * 1024; // Ten full comments fit, even in scripts that use three bytes a letter.
 const maxText = 280;
 const maxNickname = 24;
