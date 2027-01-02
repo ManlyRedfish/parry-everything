@@ -1,0 +1,296 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>Frog Parries Survival 0.80</title>
+		<meta name="claude:search" content="Browser copy of Frog Parries Survival 0.80, a top-down Godot survivor game in pixel art. A frog knight walks a star-lit arena, parries goblins and skeletons to hurt them, and picks upgrades on level-up. Similar to Vampire Survivors or Brotato.">
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status, #status-splash, #status-progress {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+#status, #status-splash {
+	top: 0;
+	bottom: 0;
+}
+
+#status {
+	background-color: #12141c;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	visibility: hidden;
+}
+
+#status-splash {
+	max-height: 100%;
+	max-width: 100%;
+	margin: auto;
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-splash.fullsize--true {
+	height: 100%;
+	width: 100%;
+	object-fit: contain;
+}
+
+#status-splash.use-filter--false {
+	image-rendering: pixelated;
+}
+
+#status-progress, #status-notice {
+	display: none;
+}
+
+#status-progress {
+	bottom: 10%;
+	width: 50%;
+	margin: 0 auto;
+}
+
+#status-notice {
+	background-color: #5b3943;
+	border-radius: 0.5rem;
+	border: 1px solid #9b3943;
+	color: #e0e0e0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	line-height: 1.3;
+	margin: 0 2rem;
+	overflow: hidden;
+	padding: 1rem;
+	text-align: center;
+	z-index: 1;
+}
+		#turn { display: none; position: fixed; left: 0; right: 0; bottom: 12%; text-align: center; font: 16px sans-serif; color: #f6e7c6; pointer-events: none; }
+@media (orientation: portrait) and (max-width: 700px) { #turn { display: block; } }
+		#knob { display: none; position: fixed; width: 92px; height: 92px; margin: -46px 0 0 -46px; border-radius: 50%; border: 2px solid #ecf3fa88; pointer-events: none; z-index: 5; }
+#pause { display: none; position: fixed; right: 10px; bottom: 10px; z-index: 6; min-height: 44px; padding: 0 14px; font: 15px sans-serif; color: #ecf3fa; background: #10192bcc; border: 1px solid #65718d; border-radius: 8px; }
+@media (pointer: coarse) { #pause { display: block; } }
+		</style>
+		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<div id="turn">Turn your phone sideways for a bigger picture.<br>Drag on the left to walk. Tap on the right to parry.</div>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="status">
+			<img id="status-splash" class="show-image--false fullsize--true use-filter--true" src="index.png" alt="">
+			<progress id="status-progress"></progress>
+			<div id="status-notice"></div>
+		</div>
+
+		<div id="knob"></div><button id="pause" type="button">Pause</button>
+		<script>
+// Phone controls for this browser copy only; the game's own code is unchanged.
+// Jimmy's game walks with keys or the right mouse button, which a phone lacks.
+// A drag that starts on the left half presses the arrow keys. Every other touch
+// goes to the game untouched, where it means parry or "pick this card".
+{
+	const canvas = document.getElementById('canvas'), knob = document.getElementById('knob');
+	const key = (type, code) => canvas.dispatchEvent(new KeyboardEvent(type, { code, key: code, bubbles: true, cancelable: true }));
+	const held = new Set();
+	let stick = null; // { id, x, y, moved }
+	const hold = (codes) => {
+		for (const c of [...held]) if (!codes.includes(c)) { held.delete(c); key('keyup', c); }
+		for (const c of codes) if (!held.has(c)) { held.add(c); key('keydown', c); }
+	};
+	const mine = (e) => stick && [...e.changedTouches].find((t) => t.identifier === stick.id);
+	const swallow = (e) => { e.stopImmediatePropagation(); e.preventDefault(); };
+	canvas.addEventListener('touchstart', (e) => {
+		const t = e.changedTouches[0];
+		if (e.replayed || stick || t.clientX > innerWidth / 2) return;
+		stick = { id: t.identifier, x: t.clientX, y: t.clientY, moved: false };
+		swallow(e);
+	}, { capture: true, passive: false });
+	canvas.addEventListener('touchmove', (e) => {
+		const t = mine(e);
+		if (!t) return;
+		const dx = t.clientX - stick.x, dy = t.clientY - stick.y, d = Math.hypot(dx, dy);
+		if (d > 10) {
+			stick.moved = true;
+			knob.style.cssText = `display:block;left:${stick.x}px;top:${stick.y}px`;
+			const codes = [];
+			if (Math.abs(dx) > d * 0.38) codes.push(dx > 0 ? 'ArrowRight' : 'ArrowLeft');
+			if (Math.abs(dy) > d * 0.38) codes.push(dy > 0 ? 'ArrowDown' : 'ArrowUp');
+			hold(codes);
+		}
+		if (e.changedTouches.length === 1) swallow(e);
+	}, { capture: true, passive: false });
+	const end = (e) => {
+		const t = mine(e);
+		if (!t) return;
+		const tap = !stick.moved && e.type === 'touchend';
+		stick = null; knob.style.display = 'none'; hold([]); swallow(e);
+		// It was a plain tap (a menu or the left card), so hand it to the game after all.
+		if (tap) for (const type of ['touchstart', 'touchend']) {
+			const copy = new Touch({ identifier: t.identifier, target: canvas, clientX: t.clientX, clientY: t.clientY, pageX: t.pageX, pageY: t.pageY });
+			const r = new TouchEvent(type, { touches: type === 'touchstart' ? [copy] : [], targetTouches: type === 'touchstart' ? [copy] : [], changedTouches: [copy], bubbles: true, cancelable: true });
+			r.replayed = true;
+			canvas.dispatchEvent(r);
+		}
+	};
+	canvas.addEventListener('touchend', end, { capture: true, passive: false });
+	canvas.addEventListener('touchcancel', end, { capture: true, passive: false });
+	document.getElementById('pause').addEventListener('click', () => { key('keydown', 'Escape'); key('keyup', 'Escape'); canvas.focus(); });
+}
+		</script>
+		<script>
+// Cloudflare allows 25 MiB per file and the Godot engine is 30.5 MiB, so it ships
+// gzipped as engine.bin and is unpacked here when Godot asks for index.wasm.
+const realFetch = window.fetch.bind(window);
+window.fetch = async (file, init) => {
+	if (String(file).split('?')[0].endsWith('index.wasm')) {
+		const packed = await realFetch('engine.bin', init);
+		if (!packed.ok) return packed;
+		return new Response(packed.body.pipeThrough(new DecompressionStream('gzip')), { headers: { 'Content-Type': 'application/wasm' } });
+	}
+	return realFetch(file, init);
+};
+		</script>
+		<script src="index.js"></script>
+		<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","mainPack":"gamedata.wasm","experimentalVK":false,"fileSizes":{"gamedata.wasm":10794712,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_THREADS_ENABLED = false;
+const engine = new Engine(GODOT_CONFIG);
+
+(function () {
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusNotice = document.getElementById('status-notice');
+
+	let initializing = true;
+	let statusMode = '';
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('An unknown error occurred.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+	}
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+			let serviceWorkerRegistrationPromise;
+			try {
+				serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
+			} catch (err) {
+				serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
+			}
+			// There's a chance that installing the service worker would fix the issue
+			Promise.race([
+				serviceWorkerRegistrationPromise.then((registration) => {
+					if (registration != null) {
+						return Promise.reject(new Error('Service worker already exists.'));
+					}
+					return registration;
+				}).then(() => engine.installServiceWorker()),
+				// For some reason, `getRegistration()` can stall
+				new Promise((resolve) => {
+					setTimeout(() => resolve(), 2000);
+				}),
+			]).then(() => {
+				// Reload if there was no error.
+				window.location.reload();
+			}).catch((err) => {
+				console.error('Error while registering service worker:', err);
+			});
+		} else {
+			// Display the message as usual
+			const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+			displayFailureNotice(missingMsg + missing.join('\n'));
+		}
+	} else {
+		setStatusMode('progress');
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					statusProgress.value = current;
+					statusProgress.max = total;
+				} else {
+					statusProgress.removeAttribute('value');
+					statusProgress.removeAttribute('max');
+				}
+			},
+		}).then(() => {
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+		</script>
+	</body>
+</html>
+

@@ -2,7 +2,7 @@
 
 A one-button action game about parrying increasingly absurd attacks, made by a small team for the 2027 AI Game Jam. It is due January 28, 2027, 11:59 PM CT.
 
-**We are still prototyping.** There are eleven small prototypes, all equal, and none of them is the final game. The engine, art style, story and size are not decided.
+**We are still prototyping.** There are twelve small prototypes, all equal, and none of them is the final game. The engine, art style, story and size are not decided.
 
 - **Play them all:** https://parry.manlyredfish.com/
 - **See the ideas and open questions:** [game map](https://claude.ai/artifact/GartZUrs2jMNRFXiRWAqHq)
@@ -19,6 +19,8 @@ A one-button action game about parrying increasingly absurd attacks, made by a s
 | `AGENTS.md` | Rules for anyone, or any AI tool, changing the code |
 
 Goblin training is a changed copy of 0.1. Its source is in [pull request 28](https://github.com/ManlyRedfish/parry-everything/pull/28).
+
+Frog Parries Survival is a separate Godot build. Only its browser export is here, in `prototype/frog-survival/`; its source is not in this repository yet.
 
 ---
 

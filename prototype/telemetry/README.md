@@ -64,7 +64,7 @@ The stats export has one row per session, with ordered JSON in the parry attempt
 1. Set `PARRY_STATS_DATABASE_ID` to the existing `parry-prototype-stats` D1 database UUID in the account for `manlyredfish.com`.
 2. When there are new schema migrations, run `npx cf d1 migrations apply "$PARRY_STATS_DATABASE_ID" --dir prototype/telemetry/migrations`.
 3. Run `npm run build -- --mode production`, then `npx cf deploy --prebuilt --mode production --dry-run`. Check that the build includes only the prototype assets and targets the dedicated `parry.manlyredfish.com` host.
-4. Deploy with `npx cf deploy --prebuilt --mode production`. Verify both hub listings, all eleven game links, the stats notices on the nine HTML prototypes, one test ranking sent and then deleted from the main page, and private export. Roll back to the previous Worker version from its Deployments page if needed.
+4. Deploy with `npx cf deploy --prebuilt --mode production`. Verify both hub listings, all twelve game links, the stats notices on the nine HTML prototypes, one test ranking sent and then deleted from the main page, and private export. Roll back to the previous Worker version from its Deployments page if needed.
 
 Expected added cost is $0 within [Workers](https://developers.cloudflare.com/workers/platform/pricing/) and [D1](https://developers.cloudflare.com/d1/platform/pricing/) free allowances. The prototype links stay out of the official jam Discord. Do not ask jam members to playtest.
 
