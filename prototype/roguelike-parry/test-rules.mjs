@@ -46,6 +46,19 @@ for (const k of Object.keys(C.UPGRADES)) {
   while (['playing', 'draft'].includes(g.state.mode) && t < 9e5) { b.step(t); t += 16; }
   assert.ok(['won', 'over'].includes(g.state.mode), k + ' run ends');
 }
+// Who gets the bounce: walking first, then the mouse, then the sender.
+{
+  const g = C.createGame(cfg(), { seed: 1 }), s = g.state; g.start();
+  s.foes = [[200, 300], [800, 300], [480, 60]].map(([x, y], i) => ({ id: i + 1, kind: 'archer', x, y, r: 18, mode: 'walk', hp: 1 }));
+  Object.assign(s.frog, { x: 480, y: 300 }); const [left, right, up] = s.foes;
+  assert.equal(g.aimAt(left), left, 'standing still: the sender');
+  g.pointAt({ x: 700, y: 310 }); assert.equal(g.aimAt(left), right, 'mouse aims');
+  g.move(0, -1); assert.equal(g.aimAt(left), up, 'walking beats the mouse');
+  g.move(0, 0); g.pointAt({ x: 480, y: 540 }); assert.equal(g.aimAt(left), left, 'nobody that way: the sender');
+  g.pointAt({ x: 485, y: 305 }); assert.equal(g.aimAt(up), up, 'pointing at Frog is not aiming');
+}
+console.log('ok bounces go where you walk, then where you point, then back to the sender');
+
 // Everything stacks with everything: all at the top level, and every pair.
 const ks = Object.keys(C.UPGRADES); let most = 0;
 for (const set of [ks, ...ks.flatMap((a, i) => ks.slice(i + 1).map(b => [a, b]))]) {
