@@ -13,6 +13,7 @@
   // Keep in step with feedbackGames in worker.js, which refuses other ids.
   // A test compares the two lists with the cards on the main page.
   const games = {
+    'roguelike-parry': 'Bounce back (MVP 1)',
     'frog-parries-the-universe': 'Frog Parries the Universe 0.1',
     'sword-parry': 'Sword parry',
     'frog-fireball': 'Frog and fireball',

@@ -2,7 +2,7 @@ import { copyFile, cp, mkdir, readFile, writeFile } from 'node:fs/promises';
 
 const source = new URL('../', import.meta.url);
 const assets = new URL('../../.cloudflare/parry-assets/', import.meta.url);
-const games = ['sword-parry', 'frog-fireball', 'rhythm-parry', 'moon-parry', 'swarm-parry', 'boss-parry', 'pond-act', 'surrounded-parry'];
+const games = ['sword-parry', 'frog-fireball', 'rhythm-parry', 'moon-parry', 'swarm-parry', 'boss-parry', 'pond-act', 'surrounded-parry', 'roguelike-parry'];
 
 // Only the games, their shared scripts and the landing page are public.
 for (const path of ['index.html', 'telemetry/session.js', 'telemetry/feedback.js', 'telemetry/rank.js', ...games.map(game => game + '/index.html')]) {

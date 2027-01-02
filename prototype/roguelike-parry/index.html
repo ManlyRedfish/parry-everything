@@ -1,0 +1,1190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bounce back: parry-only roguelike</title>
+<meta name="claude:search" content="An early browser action game: a parry-only roguelike. A small green frog walks round a coral stone terrace in a pond and can hurt goblins, archers, boar riders, a giant and the falling moon only by parrying their attacks. Between six waves the player picks one of three stacking upgrades with costs. Plays with keyboard or touch. Flat cartoon look in teal, coral and indigo.">
+<!--
+  MVP 1, an early test build. One whole run: goblins to the moon, upgrades
+  that stack, a win, a loss and an instant retry. The team has not agreed to it.
+
+  The question it asks: is a roguelike fun when parrying is the ONLY way to
+  hurt anything? Earlier prototypes were called "a reflex test". Here the
+  player also decides where to stand, whose attack to take, who the bounce
+  goes to, and which upgrades to stack.
+
+  The one visual rule: RED FILLS UP, THEN IT LANDS. Clubs, pots, boar lanes and
+  the moon all use it. The ring round Frog turns yellow when a press would
+  catch something, so there is a single place to look.
+
+  Everything is in one file so it can be opened from disk or hosted anywhere.
+  Layout: 1. style  2. the "core" script: rules, no browser APIs, tested by
+  test-rules.mjs  3. the last script: drawing, sound, input.
+-->
+<style>
+  :root { color-scheme: dark; --pond: #0d3f47; --deep: #082c33; --coral: #f08f76; --cream: #fff1d6; --ink: #1d1738; --gold: #ffd84a; --mint: #8ff5d2; }
+  * { box-sizing: border-box; min-width: 0; }
+  body { margin: 0; background: var(--pond); color: var(--cream); font: 16px/1.5 "Avenir Next", "Segoe UI", system-ui, sans-serif; overflow-x: clip; }
+  main { max-width: 1040px; margin: 0 auto; padding: 10px 16px 48px; }
+  h1, h2, .big { font-family: "Arial Rounded MT Bold", "Avenir Next", "Trebuchet MS", system-ui, sans-serif; line-height: 1.1; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; margin-bottom: 8px; }
+  h1 { font-size: 26px; margin: 0; } header p { margin: 0; }
+  /* Holding, dragging and double tapping are all play, so the phone's own
+     scrolling, zoom, selection and long-press menu stay out of this box. */
+  #stage { position: relative; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; border-radius: 14px; overflow: hidden; }
+  canvas { display: block; margin: 0 auto; max-width: 100%; }
+  #pads { display: none; grid-template-columns: 1fr 1fr; gap: 10px; padding: 8px; height: 150px; }
+  #stage.touch.tall #pads { display: grid; }
+  #pads div { border-radius: 14px; background: #125560; display: grid; place-items: center; font-weight: 700; font-size: 18px; }
+  #pads div:last-child { background: var(--coral); color: var(--ink); }
+  #knob { position: absolute; width: 96px; height: 96px; margin: -48px 0 0 -48px; border-radius: 50%; border: 3px solid var(--cream); pointer-events: none; }
+  #knob i { position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; margin: -22px; border-radius: 50%; background: var(--cream); }
+  #cover { position: absolute; inset: 0; display: grid; place-content: center; gap: 12px; padding: 14px; text-align: center; background: rgba(8, 44, 51, .84); overflow: auto; }
+  #cover[hidden], #knob[hidden] { display: none; }
+  .big { font-size: clamp(26px, 5vw, 40px); font-weight: 800; margin: 0; } #cover p { margin: 0 auto; max-width: 56ch; }
+  #cards { display: grid; grid-template-columns: repeat(3, minmax(0, 260px)); gap: 12px; }
+  .card { text-align: left; background: var(--cream); color: var(--ink); border: 4px solid transparent; border-radius: 14px; padding: 12px; display: grid; gap: 6px; align-content: start; grid-template-columns: 52px 1fr; }
+  .card svg { width: 52px; height: 52px; } .card b { font-size: 20px; line-height: 1.1; align-self: center; }
+  .card span { grid-column: 1 / 3; line-height: 1.35; } .card .cost { color: #a3212f; font-weight: 600; } .card small { display: block; font-size: 14px; font-weight: 400; }
+  .card.plus { background: var(--gold); } .card .tag { background: var(--ink); color: var(--gold); border-radius: 8px; padding: 2px 8px; font-weight: 700; font-size: 14px; }
+  .card:hover, .card.on { border-color: var(--coral); background: #fff; } .card.plus:hover, .card.plus.on { background: #ffe680; }
+  #cards.locked .card { opacity: .55; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; } .bar .name { font-weight: 700; width: 170px; }
+  button { font: inherit; color: var(--cream); background: #176370; border: 2px solid transparent; border-radius: 10px; padding: 8px 14px; min-height: 44px; cursor: pointer; }
+  button:hover { background: #1d7685; } button:focus-visible, input:focus-visible, summary:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  /* Selected = filled and ticked, so it does not rely on colour alone. */
+  button[aria-pressed=true] { background: var(--cream); color: var(--ink); font-weight: 600; } #go { background: var(--coral); color: var(--ink); font-weight: 700; justify-self: center; padding: 10px 26px; }
+  #build { min-height: 34px; display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 8px; align-items: center; } #build span { display: inline-flex; gap: 6px; align-items: center; } #build svg { width: 28px; height: 28px; }
+  h2 { font-size: 20px; margin: 26px 0 4px; } ul, ol { margin: 4px 0 0; padding-left: 22px; } li { margin: 4px 0; max-width: 75ch; }
+  details { margin-top: 20px; } summary { cursor: pointer; font-size: 18px; font-weight: 700; min-height: 44px; }
+  .sliders { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 10px 24px; } .sliders label { display: grid; grid-template-columns: 1fr auto; } .sliders input { grid-column: 1 / 3; width: 100%; min-height: 32px; accent-color: var(--coral); }
+  @media (max-width: 620px) {
+    main { padding: 8px 8px 40px; } h1 { font-size: 21px; } header p:not(#stats-notice) { display: none; } #stats-notice { font-size: 12px; line-height: 1.3; } .bar .name { width: 100%; }
+    #cards { grid-template-columns: minmax(0, 1fr); gap: 8px; } .card { padding: 8px 10px; gap: 2px 8px; grid-template-columns: 40px 1fr; font-size: 15px; } .card svg { width: 40px; height: 40px; } #cover { gap: 8px; padding: 8px; }
+  }
+  @media (max-height: 500px) { main > header { display: none; } .card { padding: 6px 10px; font-size: 14px; gap: 2px 8px; } #cover { gap: 6px; padding: 6px; } .big { font-size: 22px; } }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Bounce back</h1><p>MVP 1, early test build. Frog has no attack: parrying is the only way to hurt anything.</p><p id="stats-notice" hidden>This prototype records anonymous gameplay stats, and a comment only if you send one.</p></header>
+  <div id="stage">
+    <canvas id="game" role="img" aria-label="Arena seen from above. Walk with the arrow keys or WASD and press Space to parry."></canvas>
+    <div id="pads" aria-hidden="true"><div>Move</div><div>Parry</div></div>
+    <div id="knob" hidden><i></i></div>
+    <div id="cover"></div>
+  </div>
+  <div id="build"></div>
+  <div class="bar" role="group" aria-label="Perfect parries earn"><span class="name">Perfect parries earn</span><button type="button" data-set="reward" data-v="extra">Extra picks</button><button type="button" data-set="reward" data-v="strong">Stronger picks</button></div>
+  <div class="bar" role="group" aria-label="Difficulty"><span class="name">Difficulty</span><button type="button" data-set="level" data-v="easy">Easy</button><button type="button" data-set="level" data-v="normal">Normal</button></div>
+  <div class="bar" role="group" aria-label="Jump to the moon"><span class="name">Jump to the moon</span><button type="button" id="moonBare">With no upgrades</button><button type="button" id="moonMad">With a random insane build</button></div>
+  <div class="bar"><button type="button" id="restart">Restart (R)</button><button type="button" id="pause">Pause (P)</button><button type="button" id="watch">Watch it play</button><button type="button" id="mute">Mute (M)</button><button type="button" id="calm">Less shake and flash</button></div>
+
+  <h2>How it works</h2>
+  <ul>
+    <li><b>Move</b> with the arrow keys or WASD, <b>parry</b> with Space or a click. On a phone, drag on the left side and tap on the right.</li>
+    <li><b>Red fills up, then it lands.</b> Your ring turns <b>yellow</b> when a press will catch something. Press just before contact for a perfect parry.</li>
+    <li>A bounce goes to the enemy <b>you are walking toward</b>, or back to the sender if you stand still. Teal corners mark who gets it.</li>
+    <li>Only one to three enemies attack at once. For the goblins with clubs it's whoever is closest, so you choose the next fight by walking to it.</li>
+    <li>Perfect parries and the flies that enemies drop fill the meter. Each full meter pays out at the next break, as extra cards or as one stronger card. That's the switch above.</li>
+    <li>Upgrades stack and combine freely. Nothing is balanced away. You have to be insane to parry the moon.</li>
+  </ul>
+  <h2>Worth telling the team</h2>
+  <ul>
+    <li>Did you ever walk toward an attack on purpose?</li>
+    <li>Which was better, extra picks or stronger picks?</li>
+    <li>Did you find a combination that felt broken? Which one?</li>
+    <li>When you got hit, did you know what hit you?</li>
+  </ul>
+  <h2>Last runs</h2><ol id="log"><li>None yet.</li></ol>
+  <details><summary>Tuning sliders</summary><p>Every number is a first guess. Hearts and meter size change on the next run, the rest right away. 1000 ms is one second.</p><div class="sliders" id="sliders"></div><div class="bar"><button type="button" id="reset">Back to the defaults</button></div></details>
+</main>
+<script id="core">
+/*
+ * Game rules only. This block must not touch window, document, canvas or
+ * audio: test-rules.mjs runs it under Node, and keeping rules apart from drawing
+ * makes them easy to carry into whichever engine the team picks.
+ */
+(function () {
+  'use strict';
+
+  /*
+   * Every number worth arguing about. ...Ms = milliseconds, speeds are arena
+   * pixels per second. All of them are first guesses, not team decisions.
+   */
+  var DEFAULTS = {
+    // ---- The parry ----
+    // Two sizes of window in one press: a forgiving block, with a smaller
+    // perfect window inside it. New players get by on blocks; only perfect
+    // parries fill the meter quickly and hit hard.
+    blockMs: 340,       // shield stays up this long after a press
+    perfectMs: 110,     // contact this soon after the press is perfect
+    graceMs: 120,       // a press this long after a blow lands still counts; people press late
+    missWaitMs: 380,    // shield down after an empty press. The whole anti-mash rule
+    ring: 48,           // shots are caught at this distance. Never upgraded: a bigger bubble removes the skill
+
+    // ---- Frog ----
+    hearts: 6,
+    walk: 215,
+    safeMs: 1100,       // safe time after a hit, so one mistake costs one heart
+
+    // ---- What perfect parries earn ----
+    meterNeed: 14,      // the first wave; each later wave adds meterGrow
+    meterGrow: 6,
+    perfectFill: 2,     // a plain block fills nothing
+    flyFill: 1,         // flies fall where enemies fall, so collecting them means walking
+
+    // ---- Enemies ----
+    pacePct: 100        // how fast they wind up, rest, walk and shoot
+  };
+
+  /* Easy changes only these. Kept small: longer block, more hearts, slower enemies. */
+  var EASY = { hearts: 8, blockMs: 420, missWaitMs: 300, pacePct: 85 };
+
+  /*
+   * reach: how close a club must be for its blow to touch you.
+   * windMs: warning before the blow or shot. Long, because playtesters of an
+   * earlier prototype could not tell who was swinging.
+   */
+  var KINDS = {
+    club:    { hp: 2, speed: 92, windMs: 850, restMs: 1500, r: 20, reach: 86 },
+    archer:  { hp: 1, speed: 62, windMs: 900, restMs: 2000, r: 18 },
+    potter:  { hp: 2, speed: 50, windMs: 600, restMs: 2100, r: 22 },
+    charger: { hp: 3, speed: 72, windMs: 1000, restMs: 1700, r: 26 },
+    giant:   { hp: 18, speed: 24, windMs: 700, restMs: 1500, r: 52 },
+    moon:    { hp: 300, speed: 0, windMs: 0, restMs: 0, r: 110 }
+  };
+
+  /*
+   * alive: most enemies standing at once. attackers: most winding up at once.
+   * The second number is what keeps this from being a crowd you block forever:
+   * the rest hang back, and the nearest one is always the next to attack, so
+   * the player picks the next fight by walking to it.
+   */
+  var WAVES = [
+    { name: 'Goblins', hint: 'Walk up to one. Press as the red fills up.', alive: 3, attackers: 1, foes: 'club club club club club' },
+    { name: 'Archers', hint: 'Bounced shots go to whoever you are walking toward.', alive: 5, attackers: 2, foes: 'archer club archer club archer club archer archer club club archer club archer club' },
+    { name: 'Pot throwers', hint: 'They miss. Walk INTO the red circle and send it back.', alive: 6, attackers: 2, foes: 'potter club archer potter club potter archer potter club club potter archer potter club archer potter club archer potter club archer' },
+    { name: 'Boar riders', hint: 'Stand in the lane and bowl them back.', alive: 6, attackers: 3, foes: 'charger archer club charger potter club charger archer club charger potter archer charger club charger archer club charger potter archer club charger archer' },
+    { name: 'A giant, throwing things', hint: 'Yes, that is a cow.', alive: 7, attackers: 3, foes: 'giant club archer club charger archer club potter archer club charger club archer club archer giant club charger archer club potter charger club archer giant club archer charger club' },
+    { name: 'The moon', hint: 'It is falling on you. Parry it.', alive: 5, attackers: 2, foes: 'moon club archer club archer club archer charger club archer club archer charger club archer club archer club' }
+  ].map(function (w) { w.foes = w.foes.split(' '); return w; });
+  // The middle waves carry the run, so they repeat part of their list. Lengthens a full run toward five minutes.
+  [1, 2, 3, 4].forEach(function (i) { var l = WAVES[i].foes.filter(function (k) { return k !== 'giant'; }); WAVES[i].foes = WAVES[i].foes.concat(l.slice(0, Math.round(l.length * 0.4))); });
+
+  /*
+   * Upgrades: independent rules that all stack and all combine. Nothing here
+   * checks for a "set". Splitter, Boomerang and Bullet time together are one
+   * strong path on purpose; the rest are for players to find. Overpowered runs
+   * are part of the fun of a roguelike, so they are not capped or balanced away
+   * (MAX_SHOTS only protects the frame rate). Each card still has a cost, so a
+   * pick is a decision and not free power.
+   *
+   * plus = extra levels on a strong card. They come with ONE cost, which is the
+   * "stronger picks" reward; "extra picks" gives more cards, each with its own.
+   */
+  var MAX_LEVEL = 5, MAX_SHOTS = 90;
+  var SLOW = 0.38;            // how fast the world runs in bullet time
+  function comboFor(l) { return Math.max(2, 6 - l); }
+  function slowSecs(l) { return 0.9 + 0.4 * l; }
+  var UPGRADES = {
+    splitter: { name: 'Splitter', gain: function (l) { return 'Whatever you parry bounces back as ' + (1 + 2 * l) + '.'; }, cost: 'Enemy shots fly 12% faster.' },
+    boomerang: { name: 'Boomerang', gain: function (l) { return 'What you bounce comes back to be parried again, ' + (l > 1 ? 'up to ' + l + ' times' : 'once') + ', hitting harder each time.'; }, cost: 'Let it through and it hurts you.' },
+    bullet:   { name: 'Bullet time', gain: function (l) { return 'Every ' + comboFor(l) + ' parries in a row, the world slows for ' + slowSecs(l).toFixed(1) + ' s. You don\'t.'; }, cost: 'Break the combo and everyone speeds up for 4 s.' },
+    shock:    { name: 'Shockwave', gain: function (l) { return 'A perfect parry hits everyone near you for ' + l + ' and throws them back.'; }, cost: 'After a plain block your shield rests 0.25 s.' },
+    greedy:   { name: 'Greedy shield', gain: function (l) { return 'Enemies drop ' + (l + 1) + ' times the flies.'; }, cost: 'Your block window is 0.05 s shorter.' },
+    pinball:  { name: 'Pinball', gain: function (l) { return 'What you bounce jumps on to ' + l + ' more ' + (l > 1 ? 'enemies.' : 'enemy.'); }, cost: 'You walk 10% slower.' },
+    glass:    { name: 'Glass shield', gain: function (l) { return 'Perfect parries hit for ' + (2 + 2 * l) + ' instead of 2.'; }, cost: 'One heart fewer, for good.' },
+    hop:      { name: 'Belly flop', gain: function (l) { return 'Parry while walking to leap that way and flatten what you land on for ' + (l + 1) + '.'; }, cost: 'Enemies walk and rest 10% faster.' }
+  };
+
+  /* Seeded random numbers (mulberry32, public domain), so tests can repeat a run. */
+  function makeRng(seed) {
+    var a = seed >>> 0;
+    return function () {
+      a = (a + 0x6D2B79F5) >>> 0;
+      var t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /*
+   * The rules always move in steps of this many ms, whatever the screen does.
+   * Positions decide contact here (you walk), so unlike the earlier prototypes
+   * outcomes can't be solved from timestamps alone. Small fixed steps give the
+   * same result at 20 and 240 frames a second.
+   */
+  var STEP = 5;
+  var BODY = 18, SHOT_R = 8;
+
+  /**
+   * One run: six waves, a pick between each, then a win.
+   * @param {object} cfg   Settings (see DEFAULTS), read live.
+   * @param {object} opts  w, h: arena size. reward: 'extra' | 'strong'.
+   *                       seed, onEvent(name, data).
+   */
+  function createGame(cfg, opts) {
+    opts = opts || {};
+    var W = opts.w || 960, H = opts.h || 560;
+    var emit = opts.onEvent || function () {};
+    var rng = makeRng(opts.seed == null ? Math.floor(Math.random() * 1e9) : opts.seed);
+    var nextId = 1, spare = 0;
+    var s = {
+      mode: 'ready',        // 'ready' | 'playing' | 'draft' | 'over' | 'won'
+      reward: opts.reward === 'extra' ? 'extra' : 'strong',
+      w: W, h: H, t: 0, wave: 0, waveAt: 0,
+      frog: { x: W / 2, y: H * 0.6, vx: 0, vy: 0, mx: 0, my: 0, hp: 0, max: 0, safeUntil: 0, hop: null },
+      foes: [], queue: [], shots: [], pots: [], flies: [],
+      late: [],             // blows that have landed but are still inside the grace time
+      press: null,          // {at, until, caught, perfect}
+      lockUntil: 0, missUntil: 0,
+      meter: 0, bank: 0,
+      combo: 0, bestCombo: 0, // parries in a row. A hit or an empty press ends it
+      slowUntil: 0, rageUntil: 0,
+      level: {}, costs: {}, offer: [], picks: 0, clearAt: Infinity,
+      stats: { presses: 0, parried: 0, perfect: 0, misses: 0, hits: 0, felled: 0, flies: 0, picked: [] }
+    };
+    Object.keys(UPGRADES).forEach(function (k) { s.level[k] = 0; s.costs[k] = 0; });
+    var f = s.frog;
+
+    // ---- Numbers after upgrades ----
+    function lv(k) { return s.level[k]; }
+    function blockMs() { return Math.max(cfg.perfectMs + 20, cfg.blockMs - 50 * s.costs.greedy); }
+    /* The first two waves are slower, to learn when a blow lands before speed is added. */
+    function pace() { return cfg.pacePct / 100 * ([0.75, 0.85][s.wave - 1] || 1) * Math.pow(1.1, s.costs.hop) * (s.t < s.rageUntil ? 1.35 : 1); }
+    function shotSpeed() { return 300 * Math.sqrt(cfg.pacePct / 100) * Math.pow(1.12, s.costs.splitter); }
+    /* In bullet time the page feeds the rules less time. Frog gets most of it back, so you move while they crawl. */
+    function rate() { return s.t < s.slowUntil ? SLOW : 1; }
+    function walk() { return cfg.walk * Math.pow(0.9, s.costs.pinball) * (rate() < 1 ? 0.85 / SLOW : 1); }
+    function attackers() { return WAVES[s.wave - 1].attackers ; }
+
+    function dist(a, b) { return Math.hypot(a.x - b.x, a.y - b.y); }
+    function clampIn(o, r) { o.x = Math.max(r, Math.min(W - r, o.x)); o.y = Math.max(r, Math.min(H - r, o.y)); }
+    function nearest(x, y, skip) {
+      var best = null, bd = Infinity;
+      s.foes.forEach(function (e) { if (skip && skip.indexOf(e.id) >= 0) return; var d = Math.hypot(e.x - x, e.y - y); if (d < bd) { bd = d; best = e; } });
+      return best;
+    }
+
+    // ---- Waves ----
+    function startWave(n) {
+      s.wave = n; s.waveAt = s.t; s.clearAt = Infinity; s.mode = 'playing';
+      s.queue = WAVES[n - 1].foes.slice(); s.foes = []; s.shots = []; s.pots = []; s.late = []; s.press = null; s.flies = [];
+      s.lockUntil = s.t; f.safeUntil = s.t + 800;
+      spare = s.t + 900;
+      emit('wave', { wave: n, name: WAVES[n - 1].name, hint: WAVES[n - 1].hint });
+    }
+    function spawn() {
+      if (!s.queue.length || s.foes.length >= WAVES[s.wave - 1].alive || s.t < spare) return;
+      var kind = s.queue.shift(), K = KINDS[kind];
+      // Foes get tougher as your build does, or good runs would be over in a minute.
+      var hp = Math.round(K.hp * (kind === 'moon' ? 1 : 1 + 0.4 * Math.max(0, s.wave - 2)));
+      var e = { id: nextId++, kind: kind, hp: hp, max: hp, r: K.r, mode: 'walk', vx: 0, vy: 0, at: 0, since: s.t, restUntil: s.t + 700, hurtAt: -9999, turn: rng() < 0.5 ? 1 : -1, dir: 0, throws: 0 };
+      if (kind === 'moon') { e.x = W / 2; e.y = -20; e.restUntil = s.t + 1500; }
+      else if (kind === 'giant') { e.x = W / 2; e.y = 40; }
+      else {
+        // In from the edge furthest from Frog, so nobody appears on top of you.
+        for (var i = 0, bd = -1; i < 5; i++) {
+          var side = Math.floor(rng() * 4), u = 0.1 + rng() * 0.8;
+          var p = side === 0 ? { x: u * W, y: 0 } : side === 1 ? { x: u * W, y: H } : side === 2 ? { x: 0, y: u * H } : { x: W, y: u * H };
+          var d = dist(p, f); if (d > bd) { bd = d; e.x = p.x; e.y = p.y; }
+        }
+      }
+      s.foes.push(e); spare = s.t + 600;
+    }
+
+    // ---- Parrying ----
+    /*
+     * Who a bounce goes to: the nearest enemy in the direction you are walking,
+     * or the sender if you stand still or nobody is that way. This is what
+     * makes bullet time worth having: you can choose who gets it.
+     */
+    function aimAt(sender) {
+      var best = null, bd = Infinity;
+      if (f.mx || f.my) s.foes.forEach(function (e) {
+        var d = dist(e, f), c = ((e.x - f.x) * f.mx + (e.y - f.y) * f.my) / (d * Math.hypot(f.mx, f.my) || 1);
+        if (c > 0.77 && d < bd) { bd = d; best = e; }          // within about 40 degrees
+      });
+      return best || (sender && s.foes.indexOf(sender) >= 0 ? sender : nearest(f.x, f.y));
+    }
+    /* Sends something back. The first goes to `target`; Splitter's extras each pick someone else. */
+    function bounce(target, look, dmg, perfect, blast, gen) {
+      var used = [], n = 1 + 2 * lv('splitter'), x = f.x, y = f.y;
+      for (var i = 0; i < n && s.shots.length < MAX_SHOTS; i++) {
+        var aim = i === 0 ? target : nearest(x, y, used), a;
+        if (aim) { used.push(aim.id); a = Math.atan2(aim.y - y, aim.x - x); }
+        // More shots than enemies: fan the rest out around the first.
+        else a = (target ? Math.atan2(target.y - y, target.x - x) : 0) + (i % 2 ? 1 : -1) * Math.ceil(i / 2) * 0.3;
+        s.shots.push({ id: nextId++, mine: true, x: x, y: y, vx: Math.cos(a) * 640, vy: Math.sin(a) * 640, look: look, dmg: dmg + gen, pierce: perfect, hops: lv('pinball'), blast: blast || 0, hit: [], until: s.t + 1100, gen: gen });
+      }
+    }
+    /* A bounced shot is done. Boomerang turns it round toward Frog, as a threat like any other. */
+    function spent(b) {
+      s.shots.splice(s.shots.indexOf(b), 1);
+      if (b.gen >= lv('boomerang') || s.clearAt < Infinity || s.shots.length >= MAX_SHOTS) return;
+      b.x = Math.max(0, Math.min(W, b.x)); b.y = Math.max(0, Math.min(H, b.y));
+      var a = Math.atan2(f.y - b.y, f.x - b.x);
+      s.shots.push({ id: nextId++, mine: false, back: true, foe: null, x: b.x, y: b.y, vx: Math.cos(a) * 330, vy: Math.sin(a) * 330, look: b.look, blast: b.blast, gen: b.gen + 1, until: s.t + 4000 });
+    }
+    function hurt(e, dmg, kx, ky) {
+      if (s.foes.indexOf(e) < 0 || dmg <= 0) return;
+      e.hp -= dmg; e.hurtAt = s.t;
+      if (e.kind !== 'moon' && e.kind !== 'giant') {
+        var l = Math.hypot(kx, ky) || 1; e.vx = kx / l * 260; e.vy = ky / l * 260;
+        e.mode = 'stun'; e.until = s.t + 450;
+      }
+      emit('hurt', { x: e.x, y: e.y, dmg: dmg, kind: e.kind });
+      if (e.hp > 0) return;
+      s.foes.splice(s.foes.indexOf(e), 1); s.stats.felled++;
+      s.late = s.late.filter(function (b) { return b.foe !== e; });
+      var n = (e.kind === 'giant' ? 5 : 1) * (1 + lv('greedy'));
+      if (e.kind !== 'moon') for (var i = 0; i < n; i++) s.flies.push({ x: Math.max(24, Math.min(W - 24, e.x + (rng() - 0.5) * 30 * n)), y: Math.max(24, Math.min(H - 24, e.y + (rng() - 0.5) * 24 * n)), until: s.t + 8000, at: s.t });
+      emit('felled', { x: e.x, y: e.y, kind: e.kind });
+      if (e.kind === 'moon') { s.queue = []; s.foes = []; s.shots = []; s.pots = []; s.late = []; }
+    }
+    /* Later waves hold more to parry, so a full meter takes more. Otherwise strong runs drown in cards. */
+    function need() { return cfg.meterNeed + cfg.meterGrow * (s.wave - 1); }
+    function fill(n) {
+      s.meter += n;
+      if (s.meter < need()) return;
+      s.meter -= need();
+      // No pick follows the last wave, so there a full meter heals instead.
+      if (s.wave === WAVES.length) { f.hp = Math.min(f.max, f.hp + 1); emit('heal', {}); } else { s.bank++; emit('banked', { bank: s.bank }); }
+    }
+
+    /** One incoming thing was caught. age = ms between press and contact. */
+    function parry(kind, thing, age, late) {
+      var perfect = age <= cfg.perfectMs && !late;
+      var dmg = perfect ? 2 + 2 * lv('glass') : 1;
+      var foe = thing.foe, x = f.x, y = f.y;
+      s.stats.parried++; s.press.caught++; s.press.perfect = s.press.perfect || perfect;
+      s.combo++; s.bestCombo = Math.max(s.bestCombo, s.combo);
+      if (perfect) { s.stats.perfect++; fill(cfg.perfectFill); }
+      var to = aimAt(foe);
+      if (kind === 'moon') {
+        foe.mode = 'rise'; foe.since = s.t; foe.restUntil = s.t + 3400;
+        hurt(foe, 3 * dmg, 0, -1);
+        if (lv('splitter')) bounce(foe, 'rock', dmg, perfect, 0, 0);
+      } else if (kind === 'charge') {
+        // The rider becomes the thing that is bounced: they bowl back through the others.
+        var a = to === foe || !to ? Math.atan2(foe.y - f.y, foe.x - f.x) : Math.atan2(to.y - foe.y, to.x - foe.x);
+        foe.mode = 'flung'; foe.until = s.t + 620; foe.vx = Math.cos(a) * 640; foe.vy = Math.sin(a) * 640; foe.pay = dmg + 1; foe.hit = [foe.id];
+        if (lv('splitter') || lv('pinball') || lv('boomerang')) bounce(nearest(x, y, [foe.id]), 'spark', dmg, perfect, 0, 0);
+      } else {
+        bounce(to, thing.look || (kind === 'club' ? 'spark' : 'arrow'), dmg, perfect && !thing.blast && kind !== 'pot', kind === 'pot' ? 70 + thing.r * 0.4 : thing.blast, thing.gen || 0);
+        // Sending the blow to someone else still knocks the clubber off balance.
+        if (kind === 'club' && to !== foe) { foe.mode = 'stun'; foe.until = s.t + 500; foe.vx = (foe.x - x) * 3; foe.vy = (foe.y - y) * 3; }
+      }
+
+      emit('parry', { kind: kind, perfect: perfect, x: foe && kind !== 'moon' ? foe.x : thing.x || x, y: foe ? foe.y : thing.y || y, offsetMs: late ? Math.round(s.t - thing.at) : -Math.round(age), combo: s.combo });
+      if (perfect && lv('shock')) {
+        emit('shock', {});
+        s.foes.slice().forEach(function (e) {
+          if (e.kind === 'moon' || e.mode === 'flung' || dist(e, f) > 240) return;
+          hurt(e, lv('shock'), e.x - f.x, e.y - f.y);
+          if (e.kind !== 'giant') { e.vx *= 1.6; e.vy *= 1.6; e.until = s.t + 900; }
+        });
+      }
+      if (lv('bullet') && s.combo % comboFor(lv('bullet')) === 0) { s.slowUntil = s.t + slowSecs(lv('bullet')) * 1000 * SLOW; emit('bullet', {}); }
+      if (lv('hop') && !f.hop && (f.mx || f.my)) f.hop = { from: s.t, until: s.t + 200, x: f.mx, y: f.my };
+    }
+    function breakCombo() {
+      if (s.combo >= 2) emit('comboLost', { combo: s.combo });
+      if (s.combo >= 2 && lv('bullet')) s.rageUntil = s.t + 4000;
+      s.combo = 0; s.slowUntil = 0;
+    }
+
+    function strikeFrog(what, x, y) {
+      if (s.t < f.safeUntil || f.hop) return;
+      f.hp--; f.safeUntil = s.t + cfg.safeMs; breakCombo(); s.stats.hits++;
+      emit('hit', { by: what, hp: f.hp, x: x, y: y });
+      if (f.hp <= 0) { s.mode = 'over'; emit('gameOver', summary()); }
+    }
+    function shieldUp() { return !!s.press && s.t <= s.press.until; }
+
+    /* A timed blow (club, pot, moon) comes down now. In reach it is caught, or waits out the grace time. */
+    function land(kind, thing, inReach) {
+      if (!inReach || f.hop) { emit('missed', { kind: kind, x: thing.x, y: thing.y }); return; }
+      if (shieldUp()) parry(kind, thing, s.t - s.press.at, false);
+      else s.late.push({ kind: kind, thing: thing, foe: thing.foe, until: s.t + cfg.graceMs });
+    }
+
+    // ---- One step ----
+    function foeStep(e, dt) {
+      var K = KINDS[e.kind], p = pace(), d = dist(e, f), wind = K.windMs / Math.sqrt(p), a = Math.atan2(f.y - e.y, f.x - e.x);
+      // Enemies get restless, so waiting in a corner only makes it harder.
+      if (s.t - s.waveAt > 30000) p *= 1.35;
+      if (e.kind === 'moon') return moonStep(e);
+      if (e.mode === 'stun') { e.x += e.vx * dt; e.y += e.vy * dt; e.vx *= 0.97; e.vy *= 0.97; clampIn(e, e.r); if (s.t >= e.until) { e.mode = 'walk'; e.restUntil = s.t + 500 / p; } return; }
+      if (e.mode === 'flung') {
+        e.x += e.vx * dt; e.y += e.vy * dt;
+        s.foes.slice().forEach(function (o) { if (e.hit.indexOf(o.id) < 0 && dist(o, e) < o.r + e.r + 6) { e.hit.push(o.id); hurt(o, e.pay, e.vx, e.vy); } });
+        if (s.t >= e.until || e.x < e.r || e.x > W - e.r || e.y < e.r || e.y > H - e.r) { clampIn(e, e.r); e.mode = 'walk'; hurt(e, e.pay, -e.vx, -e.vy); }
+        return;
+      }
+      if (e.mode === 'charge') {
+        e.x += Math.cos(e.dir) * 470 * Math.sqrt(p) * dt; e.y += Math.sin(e.dir) * 470 * Math.sqrt(p) * dt;
+        if (!e.bumped && dist(e, f) < cfg.ring + 14) {
+          if (shieldUp() && !f.hop) { parry('charge', { foe: e, at: s.t }, s.t - s.press.at, false); return; }
+          if (dist(e, f) < BODY + e.r) { e.bumped = true; if (!f.hop) s.late.push({ kind: 'charge', thing: { foe: e, at: s.t }, foe: e, until: s.t + cfg.graceMs }); }
+        }
+        if (e.x < e.r || e.x > W - e.r || e.y < e.r || e.y > H - e.r) { clampIn(e, e.r); e.mode = 'walk'; e.bumped = false; e.restUntil = s.t + K.restMs / p; }
+        return;
+      }
+      if (e.mode === 'wind') {
+        if (e.kind === 'charger' && s.t < e.at - 350) e.dir = a;      // the lane stops turning a moment before the charge
+        if (e.kind === 'archer' && s.t < e.at - 120) e.dir = a;
+        if (s.t < e.at) return;
+        e.restUntil = s.t + K.restMs / p * (0.8 + rng() * 0.4); e.mode = 'walk';
+        if (e.kind === 'club') land('club', { foe: e, at: s.t, x: e.x, y: e.y }, d <= K.reach);
+        else if (e.kind === 'archer') {
+          s.shots.push({ id: nextId++, mine: false, foe: e, x: e.x, y: e.y, vx: Math.cos(e.dir) * shotSpeed(), vy: Math.sin(e.dir) * shotSpeed(), look: 'arrow', until: s.t + 6000 });
+          emit('fire', {});
+        } else if (e.kind === 'charger') { e.mode = 'charge'; emit('charge', {}); }
+        else {
+          // Pots are aimed NEXT to Frog on purpose. Standing still is safe and
+          // earns nothing; the throw only becomes a weapon if you walk into it.
+          // After 45 s they find their aim, so a run can't be stalled forever.
+          var big = e.kind === 'giant', off = s.t - s.waveAt > 45000 ? 20 : big ? 60 + rng() * 120 : 95 + rng() * 75, ang = rng() * 6.283, tries = 0, px, py;
+          do { px = f.x + Math.cos(ang) * off; py = f.y + Math.sin(ang) * off; ang += 0.8; } while ((px < 50 || px > W - 50 || py < 50 || py > H - 50) && ++tries < 8);
+          dropPot(e, px, py, big ? ['barrel', 'cow', 'house'][e.throws % 3] : 'pot', big ? [64, 78, 100][e.throws % 3] : 62, 1500 / Math.sqrt(p));
+          e.throws++;
+        }
+        return;
+      }
+      // Walking. Clubs come closer, the others keep a shooting distance.
+      var busy = s.foes.filter(function (o) { return o.mode === 'wind' || o.mode === 'charge'; }).length;
+      var ready = s.t >= e.restUntil && busy < attackers();
+      var closest = ready && !s.foes.some(function (o) { return o !== e && o.kind === e.kind && o.mode === 'walk' && s.t >= o.restUntil && dist(o, f) < d; });
+      var want = e.kind === 'club' ? (closest ? 62 : 135) : e.kind === 'giant' ? 260 : 235;
+      var v = K.speed * p, go = d > want + 8 ? 1 : d < want - 30 ? -0.7 : 0;
+      e.x += (Math.cos(a) * go - Math.sin(a) * e.turn * 0.35 * (e.kind === 'giant' ? 0 : 1)) * v * dt;
+      e.y += (Math.sin(a) * go + Math.cos(a) * e.turn * 0.35 * (e.kind === 'giant' ? 0 : 1)) * v * dt;
+      s.foes.forEach(function (o) {
+        var g = dist(o, e), m = o.r + e.r + 14;
+        if (o !== e && o.kind !== 'moon' && g < m && g > 0) { e.x += (e.x - o.x) / g * 60 * dt; e.y += (e.y - o.y) / g * 60 * dt; }
+      });
+      // Nobody stands inside Frog: bodies on top of each other hide who is swinging.
+      if (d < e.r + 30 && d > 0) { e.x -= (f.x - e.x) / d * 160 * dt; e.y -= (f.y - e.y) / d * 160 * dt; }
+      if (e.x < e.r || e.x > W - e.r || e.y < e.r || e.y > H - e.r) e.turn = -e.turn;
+      clampIn(e, e.r);
+      if (closest && (e.kind !== 'club' || d < 74)) { e.mode = 'wind'; e.since = s.t; e.at = s.t + wind; e.dir = a; emit('wind', { kind: e.kind }); }
+    }
+    function dropPot(e, x, y, look, r, ms) { s.pots.push({ id: nextId++, foe: e, x: x, y: y, r: r, look: look, since: s.t, at: s.t + ms, fx: e.x, fy: e.y }); }
+
+    /*
+     * You have to be insane to parry the moon. It has far more health than a
+     * plain Frog can wear down, and every fall is faster than the last, so only
+     * a wildly stacked build ends it before it outpaces you.
+     * It falls on the whole arena, rises when parried, and drops rocks to walk into in between. */
+    function moonStep(e) {
+      if (e.mode === 'fall') {
+        if (s.t >= e.at) { e.mode = 'rise'; e.since = s.t; e.restUntil = s.t + 3400; land('moon', { foe: e, at: s.t, x: f.x, y: f.y }, true); }
+      } else if (s.t >= e.restUntil) { e.mode = 'fall'; e.since = s.t; e.throws++; e.at = s.t + Math.max(600, 2000 - 140 * e.throws) / Math.sqrt(pace()); emit('moonfall', {}); }
+      else if (s.t > (e.rockAt || 0) && e.restUntil - s.t > 1700 && e.mode === 'rise') {
+        e.rockAt = s.t + 620;
+        dropPot(e, 60 + rng() * (W - 120), 60 + rng() * (H - 120), 'rock', 66, 1400);
+      }
+    }
+
+    function step() {
+      var dt = STEP / 1000, i, o;
+      s.t += STEP;
+      // Frog
+      if (f.hop) {
+        f.x += f.hop.x * 620 * dt; f.y += f.hop.y * 620 * dt;
+        if (s.t >= f.hop.until) {
+          f.hop = null; f.safeUntil = Math.max(f.safeUntil, s.t + 150); emit('flop', { x: f.x, y: f.y });
+          s.foes.slice().forEach(function (e) { if (e.kind !== 'moon' && dist(e, f) < 62 + e.r) hurt(e, lv('hop') + 1, e.x - f.x, e.y - f.y); });
+        }
+      } else { f.x += f.mx * walk() * dt; f.y += f.my * walk() * dt; }
+      // Enemies are solid, so walking at one stops beside them and never hides the swing.
+      if (!f.hop) s.foes.forEach(function (e) {
+        var d = dist(e, f), m = e.r + 26;
+        if (e.kind !== 'moon' && e.mode !== 'charge' && e.mode !== 'flung' && d < m && d > 0) { f.x = e.x + (f.x - e.x) / d * m; f.y = e.y + (f.y - e.y) / d * m; }
+      });
+      clampIn(f, 22);
+
+      spawn();
+      s.foes.slice().forEach(function (e) { if (s.mode === 'playing' && s.foes.indexOf(e) >= 0) foeStep(e, dt); });
+
+      for (i = s.pots.length - 1; i >= 0; i--) { o = s.pots[i]; if (s.t >= o.at) { s.pots.splice(i, 1); land('pot', o, dist(o, f) <= o.r); if (s.mode !== 'playing') return; } }
+
+      s.shots.slice().forEach(function (b) {
+        if (s.shots.indexOf(b) < 0) return;
+        b.x += b.vx * dt; b.y += b.vy * dt;
+        if (s.t > b.until || b.x < -60 || b.x > W + 60 || b.y < -90 || b.y > H + 60) { if (b.mine) spent(b); else s.shots.splice(s.shots.indexOf(b), 1); return; }
+        if (b.mine) return mineHits(b);
+        var d = dist(b, f);
+        if (f.hop || d > cfg.ring) return;
+        if (shieldUp()) { s.shots.splice(s.shots.indexOf(b), 1); parry('arrow', { foe: b.foe, at: s.t, x: b.x, y: b.y, look: b.look, blast: b.blast, gen: b.gen }, s.t - s.press.at, false); }
+        else if (d < BODY + SHOT_R) { s.shots.splice(s.shots.indexOf(b), 1); s.late.push({ kind: 'arrow', thing: { foe: b.foe, at: s.t, x: b.x, y: b.y, look: b.look, blast: b.blast, gen: b.gen }, until: s.t + cfg.graceMs }); }
+      });
+
+      for (i = s.late.length - 1; i >= 0; i--) { o = s.late[i]; if (s.t >= o.until) { s.late.splice(i, 1); strikeFrog(o.kind, o.foe ? o.foe.x : f.x, o.foe ? o.foe.y : f.y); if (s.mode !== 'playing') return; } }
+
+      for (i = s.flies.length - 1; i >= 0; i--) {
+        o = s.flies[i];
+        if (dist(o, f) < 46) { s.flies.splice(i, 1); s.stats.flies++; fill(cfg.flyFill); emit('fly', { x: o.x, y: o.y }); }
+        else if (s.t > o.until) s.flies.splice(i, 1);
+      }
+
+      if (s.press && s.t > s.press.until) closePress();
+      if (!s.foes.length && !s.queue.length && s.clearAt === Infinity) {
+        s.shots = s.shots.filter(function (b) { return b.mine; }); s.pots = []; s.late = [];
+        // Time to fetch the last flies before the cards come up.
+        s.clearAt = s.t + (s.wave === WAVES.length ? 1800 : 2000); emit('cleared', { wave: s.wave });
+      }
+      if (s.t >= s.clearAt) {
+        if (s.wave >= WAVES.length) { s.mode = 'won'; emit('won', summary()); }
+        else {
+          s.mode = 'draft'; s.press = null; f.hp = Math.min(f.max, f.hp + 2);
+          // Same meter, two ways to pay it out: more cards, or a bigger card.
+          // At most three a break, so a great wave isn't followed by a long menu.
+          var paid = Math.min(3, s.bank); s.bank -= paid;
+          s.picks = s.reward === 'extra' ? 1 + paid : 1;
+          deal(s.reward === 'strong' ? paid : 0);
+        }
+      }
+    }
+    function mineHits(b) {
+      for (var i = 0; i < s.foes.length; i++) {
+        var e = s.foes[i], d = Math.hypot(e.x - b.x, e.y - b.y);
+        if (b.hit.indexOf(e.id) >= 0 || e.mode === 'flung' || d > e.r + 14) continue;
+        b.hit.push(e.id); var from = { x: b.x, y: b.y };
+        if (b.blast) {
+          emit('blast', { x: b.x, y: b.y, r: b.blast });
+          s.foes.slice().forEach(function (o) { if (o !== e && o.kind !== 'moon' && Math.hypot(o.x - from.x, o.y - from.y) < b.blast + o.r) hurt(o, b.dmg, o.x - from.x, o.y - from.y); });
+          hurt(e, b.dmg + 1, b.vx, b.vy);
+        } else hurt(e, b.dmg, b.vx, b.vy);
+        if (b.hops > 0) {
+          var n = nearest(from.x, from.y, b.hit);
+          if (n) { b.hops--; var a = Math.atan2(n.y - b.y, n.x - b.x); b.vx = Math.cos(a) * 640; b.vy = Math.sin(a) * 640; b.until = s.t + 900; return; }
+        }
+        if (!b.pierce) spent(b);
+        return;
+      }
+    }
+
+    function closePress() {
+      var p = s.press; s.press = null;
+      if (p.caught) { s.lockUntil = s.t + (p.perfect ? 0 : 250 * s.costs.shock); return; }
+      s.lockUntil = s.missUntil = s.t + cfg.missWaitMs;
+      // Pressing for fun after a wave is over costs nothing.
+      if (s.clearAt === Infinity) { breakCombo(); s.stats.misses++; emit('miss', {}); }
+    }
+
+    /** Direction to walk, any length; longer than 1 is trimmed so diagonals are not faster. */
+    function move(x, y) { var l = Math.hypot(x, y); if (l > 1) { x /= l; y /= l; } f.mx = x; f.my = y; }
+
+    /** Button down at game time `when`. Returns true if the shield went up. */
+    function press(when) {
+      advance(when);
+      if (s.mode !== 'playing') return false;
+      // After a catch the shield can go straight back up, so a fast stream stays playable.
+      if (s.press && !s.press.caught) return false;
+      if (s.press) closePress();
+      if (s.t < s.lockUntil) { emit('locked', {}); return false; }
+      s.stats.presses++; s.press = { at: s.t, until: s.t + blockMs(), caught: 0, perfect: false };
+      emit('press', {});
+      var due = s.late; s.late = [];
+      due.forEach(function (b) { parry(b.kind, b.thing, 0, true); });
+      return true;
+    }
+
+    /** Runs the rules up to `to` ms in fixed steps. */
+    function advance(to) { while (s.mode === 'playing' && s.t + STEP <= to) step(); }
+
+    /**
+     * Everything that will touch Frog if Frog keeps still: [{ttc, kind, foe, x, y}]
+     * with ttc in ms until contact (0 = touching now), soonest first. The page
+     * lights the ring with it and the bot plays from it, so both follow the
+     * same rules as the judge.
+     */
+    function incoming() {
+      var out = [];
+      s.foes.forEach(function (e) {
+        if (e.mode === 'wind' && e.kind === 'club' && dist(e, f) <= KINDS.club.reach) out.push({ id: 'w' + e.id + e.at, ttc: e.at - s.t, kind: 'club', foe: e });
+        if (e.kind === 'moon' && e.mode === 'fall') out.push({ id: 'm' + e.at, ttc: e.at - s.t, kind: 'moon', foe: e });
+        if (e.mode === 'charge' && !e.bumped) sweep(e, Math.cos(e.dir) * 470, Math.sin(e.dir) * 470, cfg.ring + 14, 'charge', e);
+      });
+      s.pots.forEach(function (o) { if (dist(o, f) <= o.r) out.push({ id: 'p' + o.id, ttc: o.at - s.t, kind: 'pot', foe: o.foe }); });
+      s.shots.forEach(function (b) { if (!b.mine) sweep(b, b.vx, b.vy, cfg.ring, 'arrow', b.foe); });
+      function sweep(o, vx, vy, r, kind, foe) {
+        // When does a point moving in a line enter a circle round Frog?
+        var x = o.x - f.x, y = o.y - f.y, v2 = vx * vx + vy * vy, b = x * vx + y * vy, c = x * x + y * y;
+        if (c <= r * r) { out.push({ id: 's' + o.id, ttc: 0, kind: kind, foe: foe }); return; }
+        var q = b * b - v2 * (c - r * r);
+        if (b >= 0 || q < 0 || c - b * b / v2 > 32 * 32) return;        // moving away, or will pass by
+        out.push({ id: 's' + o.id, ttc: (-b - Math.sqrt(q)) / v2 * 1000, kind: kind, foe: foe });
+      }
+      s.late.forEach(function (b) { out.push({ id: 'l', ttc: 0, kind: b.kind, foe: b.foe }); });
+      return out.sort(function (a, b) { return a.ttc - b.ttc; });
+    }
+
+    // ---- Picks ----
+    function deal(plus) {
+      var last = s.offer.map(function (c) { return c.id; });
+      var pool = Object.keys(UPGRADES).filter(function (k) { return s.level[k] < MAX_LEVEL && !(k === 'glass' && f.max <= 2); });
+      for (var i = pool.length - 1; i > 0; i--) { var j = Math.floor(rng() * (i + 1)), t = pool[i]; pool[i] = pool[j]; pool[j] = t; }
+      // Cards you just saw go to the back, so two picks in a row show new ones.
+      pool.sort(function (a, b) { return (last.indexOf(a) >= 0) - (last.indexOf(b) >= 0); });
+      s.offer = pool.slice(0, 3).map(function (id) { return { id: id, plus: 0 }; });
+      // Everything at its top level: nothing left to offer, so fight on.
+      if (!s.offer.length) return startWave(s.wave + 1);
+      if (plus) {
+        // The card with the most room, so the extra levels are never wasted.
+        var c = s.offer.reduce(function (a, b) { return s.level[b.id] < s.level[a.id] ? b : a; });
+        c.plus = Math.min(plus, MAX_LEVEL - 1 - s.level[c.id]);
+      }
+      emit('draft', { picks: s.picks, plus: plus });
+    }
+    /** Level a card would bring you to. */
+    function after(card) { return Math.min(MAX_LEVEL, s.level[card.id] + 1 + card.plus); }
+    /** Takes card i, then deals the next pick or starts the next wave. */
+    function choose(i) {
+      var c = s.offer[i];
+      if (s.mode !== 'draft' || !c) return false;
+      s.level[c.id] = after(c); s.costs[c.id]++;
+      if (c.id === 'glass') { f.max = Math.max(1, f.max - 1); f.hp = Math.min(f.hp, f.max); }
+      s.stats.picked.push(c.id + (c.plus ? '+' + c.plus : ''));
+      emit('picked', { id: c.id, plus: c.plus, offered: s.offer.map(function (o) { return o.id; }) });
+      if (--s.picks > 0) deal(0); else startWave(s.wave + 1);
+      return true;
+    }
+
+    /** wave and levels are for trying things out: start at any wave with upgrades already taken. */
+    function start(wave, levels) {
+      f.hp = f.max = Math.max(1, Math.round(cfg.hearts));
+      Object.keys(levels || {}).forEach(function (k) {
+        s.level[k] = Math.min(MAX_LEVEL, levels[k]); s.costs[k] = Math.ceil(levels[k] / 2);
+        if (k === 'glass') f.hp = f.max = Math.max(1, f.max - s.costs[k]);
+      });
+      emit('start', { reward: s.reward, wave: wave || 1 });
+      startWave(wave || 1);
+    }
+    function summary() {
+      return Object.assign({ reward: s.reward, won: s.mode === 'won', wave: s.wave, timeMs: Math.round(s.t), hearts: f.hp, bestCombo: s.bestCombo }, s.stats, { picked: s.stats.picked.slice() });
+    }
+    return { state: s, start: start, advance: advance, press: press, move: move, choose: choose, incoming: incoming, after: after, rate: rate, need: need, aimAt: aimAt, blockMs: blockMs, summary: summary };
+  }
+
+  /**
+   * A player made of code, for the Watch button and the tests.
+   * @param {object} o  early(): ms before contact it means to press.
+   *                    skip: chance to not react to an attack at all.
+   *                    still: never walks. mash: presses every so many ms instead.
+   */
+  function createBot(game, o) {
+    var s = game.state, f = s.frog, plan = {}, next = 0, rng = makeRng(o.seed || 7), draftAt = null;
+    function think() {
+      var goal = null, bd = Infinity;
+      function offer(x, y, cost) { var d = Math.hypot(x - f.x, y - f.y) + cost; if (d < bd) { bd = d; goal = { x: x, y: y }; } }
+      if (!o.still) {
+        s.pots.forEach(function (p) { if (Math.hypot(p.x - f.x, p.y - f.y) < (p.at - s.t) * 0.2) offer(p.x, p.y, -400); });
+        s.flies.forEach(function (p) { offer(p.x, p.y, -60); });
+        s.foes.forEach(function (e) { if (e.kind === 'club') offer(e.x, e.y, 0); });
+      }
+      if (!goal || bd < -385) return game.move(0, 0);
+      var d = Math.hypot(goal.x - f.x, goal.y - f.y);
+      if (d < 12) game.move(0, 0); else game.move((goal.x - f.x) / d, (goal.y - f.y) / d);
+    }
+    return { step: function (to) {
+      if (s.mode === 'draft') {
+        if (draftAt === null) draftAt = to + (o.draftMs || 0);
+        if (to >= draftAt) { var g = s.offer.findIndex(function (c) { return c.plus > 0; }); draftAt = null; game.choose(g >= 0 ? g : Math.floor(rng() * s.offer.length)); }
+        return;
+      }
+      while (s.mode === 'playing' && s.t + 5 <= to) {
+        think();
+        if (o.mash) { if (s.t >= next) { next = s.t + o.mash; game.press(s.t); } }
+        else {
+          var list = game.incoming();
+          for (var i = 0; i < list.length; i++) {
+            var a = list[i];
+            if (a.id === 'l') continue;
+            if (!(a.id in plan)) plan[a.id] = rng() < (o.skip || 0) ? -1 : Math.max(0, o.early(rng));
+            if (plan[a.id] >= 0 && a.ttc <= plan[a.id] * game.rate()) { plan[a.id] = -1; game.press(s.t); break; }
+          }
+        }
+        game.advance(s.t + 5);
+      }
+    } };
+  }
+
+  // globalThis so the same block works in a browser and under Node.
+  globalThis.RogueParry = { DEFAULTS: DEFAULTS, EASY: EASY, KINDS: KINDS, WAVES: WAVES, UPGRADES: UPGRADES, MAX_LEVEL: MAX_LEVEL, SLOW: SLOW, createGame: createGame, createBot: createBot, makeRng: makeRng };
+})();
+</script>
+<script src="../telemetry/feedback.js"></script>
+<script src="../telemetry/session.js"></script>
+<script>
+/*
+ * Page layer: drawing, sound, input. Nothing here decides an outcome; it only
+ * shows what the core announced.
+ */
+(function () {
+  'use strict';
+  var Core = RogueParry, UP = Core.UPGRADES, $ = function (id) { return document.getElementById(id); };
+  var STORE = 'parry-everything.roguelike-parry.v1', INK = '#1d1738', CREAM = '#fff1d6', RED = '#b5122f', GOLD = '#ffd84a', MINT = '#8ff5d2';
+  var calm = !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches), muted = false;
+  var cfg = Object.assign({}, Core.DEFAULTS), choice = { reward: 'strong', level: 'normal' };
+  // localStorage can be missing or throw (private windows, sandboxed frames).
+  try { var old = JSON.parse(localStorage.getItem(STORE) || '{}'); if (old.reward === 'extra') choice.reward = 'extra'; if (old.level === 'easy') choice.level = 'easy'; } catch (e) { /* defaults */ }
+  function save() { try { localStorage.setItem(STORE, JSON.stringify(choice)); } catch (e) { /* not remembered */ } }
+  function applyLevel() { Object.assign(cfg, Core.DEFAULTS, choice.level === 'easy' ? Core.EASY : {}); }
+  applyLevel();
+
+  // ---- Upgrade pictures: 40 x 40, drawn with two colours so they read small ----
+  var ICON = {
+    splitter: '<path d="M4 20h12M16 20 34 6M16 20h20M16 20l18 14" stroke="#1d1738" stroke-width="4" fill="none" stroke-linecap="round"/><circle cx="34" cy="6" r="4"/><circle cx="36" cy="20" r="4"/><circle cx="34" cy="34" r="4"/>',
+    boomerang: '<path d="M8 30C4 10 30 2 34 18c2 10-8 16-16 12" stroke="#1d1738" stroke-width="4" fill="none" stroke-linecap="round"/><path d="m22 22-8 8 10 6z"/>',
+    bullet: '<circle cx="20" cy="21" r="14" fill="none" stroke="#1d1738" stroke-width="4"/><path d="M20 12v10l7 4" stroke="#1d1738" stroke-width="4" fill="none" stroke-linecap="round"/><rect x="15" y="1" width="10" height="5" rx="2"/>',
+    shock: '<circle cx="20" cy="20" r="5"/><circle cx="20" cy="20" r="11" fill="none" stroke="#1d1738" stroke-width="3"/><circle cx="20" cy="20" r="17" fill="none" stroke="#1d1738" stroke-width="3" stroke-dasharray="9 6"/>',
+    greedy: '<path d="M20 4 35 9v11c0 9-7 14-15 17C12 34 5 29 5 20V9z" fill="#1d1738"/><ellipse cx="20" cy="21" rx="5" ry="7"/><ellipse cx="13" cy="15" rx="6" ry="3.5"/><ellipse cx="27" cy="15" rx="6" ry="3.5"/>',
+    pinball: '<path d="M4 34 14 10l10 20L34 8" stroke="#1d1738" stroke-width="4" fill="none" stroke-linejoin="round"/><circle cx="34" cy="8" r="5"/><circle cx="14" cy="10" r="4"/><circle cx="24" cy="30" r="4"/>',
+    glass: '<path d="M20 4 35 9v11c0 9-7 14-15 17C12 34 5 29 5 20V9z" fill="none" stroke="#1d1738" stroke-width="4"/><path d="m22 8-7 11 9 3-7 11" stroke-width="3.5" stroke="#e0513a" fill="none"/>',
+    hop: '<ellipse cx="20" cy="33" rx="16" ry="4" fill="#1d1738"/><path d="M8 26C10 6 30 6 32 26" stroke="#1d1738" stroke-width="3.5" stroke-dasharray="5 5" fill="none"/><ellipse cx="20" cy="17" rx="9" ry="6"/>'
+  };
+  function icon(id) { return '<svg viewBox="0 0 40 40" fill="#e0513a" aria-hidden="true"><rect width="40" height="40" rx="9" fill="#ffc9b3"/>' + ICON[id] + '</svg>'; }
+
+  // ---- Events for statistics -----------------------------------------------
+  /*
+   * The one place gameplay events leave the page, in the same shape as the
+   * other prototypes: a window event 'parry-prototype-event', and
+   * window.parryPrototypeTrack(detail) if someone defined it. `watch: true`
+   * marks Watch runs. On the hosted site session.js turns them into anonymous
+   * stats; everywhere else nothing is sent.
+   */
+  var REPORTED = { start: 1, wave: 1, press: 1, parry: 1, miss: 1, hit: 1, draft: 1, picked: 1, gameOver: 1, won: 1 };
+  function report(name, data) {
+    var d = { prototype: 'roguelike-parry', name: name, watch: !!bot, wave: S.wave, reward: S.reward, difficulty: choice.level, t: Math.round(S.t), data: data || {} };
+    // A listener's mistake must never break the game loop.
+    try { window.dispatchEvent(new CustomEvent('parry-prototype-event', { detail: d })); } catch (e) { /* ignore */ }
+    try { if (typeof window.parryPrototypeTrack === 'function') window.parryPrototypeTrack(d); } catch (e) { /* ignore */ }
+  }
+
+  /*
+   * One run is one stats session. What the run started with is copied here,
+   * because the switches change `choice` before the old run is closed. Runs that
+   * jump to the moon carry startWave and startLevels, so they can be told apart
+   * from real ones.
+   */
+  var ID = 'roguelike-parry', about = { difficulty: 'Normal', reward: 'strong', startWave: 1, startLevels: 0 }, caught = false, askedBefore = false;
+  var stats = window.createParryTelemetry ? window.createParryTelemetry(ID, '1.0.0', function () { return Object.assign({}, cfg, about); }) : null;
+  if (stats) $('stats-notice').hidden = false;
+  /** Passes one game event on to the stats. Watch runs never open a session. */
+  function record(name, d) {
+    if (!stats || bot) return;
+    try {
+      if (name === 'start') {
+        about = { difficulty: choice.level === 'easy' ? 'Easy' : 'Normal', reward: S.reward, startWave: d.wave, startLevels: Object.keys(S.level).reduce(function (n, k) { return n + S.level[k]; }, 0) };
+        stats.start();
+      }
+      else if (name === 'press') {
+        // Negative is early. Nothing due within a second means the press was not aimed at anything.
+        var next = game.incoming()[0]; caught = false; askedBefore = true;
+        stats.event('parryStart', { offset: next && next.ttc <= 1000 ? -next.ttc : null }); return;
+      }
+      // One press can catch a whole volley. Only its first catch counts, so parries never outnumber presses.
+      else if (name === 'parry') { if (!caught) stats.event('parried', { offset: d.offsetMs }); caught = true; return; }
+      else if (name === 'hit') stats.event('hit');
+      stats.event('rogue', { name: name, watch: false, wave: S.wave, data: d, hearts: S.frog.hp });
+      if (name === 'gameOver' || name === 'won') stats.finish();
+    } catch (e) { /* A failed save cannot interrupt play. */ }
+  }
+
+  // ---- Sound: all synthesised here, so no files, sources or licences to record ----
+  var audio = null, master = null, hiss = null;
+  function ensureAudio() {
+    // Browsers allow sound only after a key or click, so not at page load.
+    if (audio) { if (audio.state === 'suspended') audio.resume(); return; }
+    var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    try {
+      audio = new AC(); master = audio.createGain(); master.gain.value = muted ? 0 : 0.7;
+      // A limiter, because a big build sets off dozens of sounds at once.
+      master.connect(audio.createDynamicsCompressor()).connect(audio.destination);
+      hiss = audio.createBuffer(1, audio.sampleRate / 2, audio.sampleRate); var d = hiss.getChannelData(0); for (var i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    } catch (e) { audio = null; }
+  }
+  function tone(type, a, b, dur, vol, wait) {
+    if (!audio) return; var t = audio.currentTime + (wait || 0), o = audio.createOscillator(), g = audio.createGain();
+    o.type = type; o.frequency.setValueAtTime(a, t); o.frequency.exponentialRampToValueAtTime(Math.max(20, b), t + dur);
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); o.connect(g).connect(master); o.start(t); o.stop(t + dur + 0.02);
+  }
+  function noise(freq, dur, vol, type) {
+    if (!audio) return; var t = audio.currentTime, n = audio.createBufferSource(), f = audio.createBiquadFilter(), g = audio.createGain();
+    n.buffer = hiss; f.type = type || 'bandpass'; f.frequency.value = freq; g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur); n.connect(f).connect(g).connect(master); n.start(t); n.stop(t + dur);
+  }
+  // Climbs a pentatonic scale with the combo, so you hear the streak without looking.
+  function note(n) { return 262 * Math.pow(2, [0, 2, 4, 7, 9][n % 5] / 12 + Math.min(3, Math.floor(n / 5))); }
+  var lastHurt = 0;
+
+  // ---- World and canvas ------------------------------------------------------
+  var canvas = $('game'), ctx = canvas.getContext('2d'), stage = $('stage'), tall = false, W, H, OX, OY, fs, touch = false;
+  /* Two arena shapes: wide for computers, tall for upright phones. A run keeps the shape it started with. */
+  function shape() {
+    tall = window.innerWidth < 620 && window.innerHeight > window.innerWidth;
+    OX = 20; OY = tall ? 122 : 84; 
+  }
+  function fit() {
+    W = (S.w || 960) + OX * 2; H = (S.h || 560) + OY + 20;
+    stage.classList.toggle('tall', tall); stage.classList.toggle('touch', touch);
+    // Whole arena on screen without scrolling, with room for thumbs under it on phones.
+    var room = window.innerHeight - (tall ? (touch ? 215 : 70) : 76), w = Math.min(stage.clientWidth, Math.max(room, 270) * W / H), dpr = Math.min(2, window.devicePixelRatio || 1);
+    canvas.style.width = w + 'px'; canvas.style.height = w * H / W + 'px';
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(w * H / W * dpr); scale = canvas.width / W;
+    // Text in the picture shrinks with it, so small screens get bigger letters.
+    fs = tall ? 1.65 : Math.max(1, Math.min(1.6, 0.85 * W / w));
+  }
+  var scale = 1, game, S = { t: 0, mode: 'ready', w: 960, h: 560, foes: [], shots: [] }, bot = null, clock = 0, last = performance.now(), frozen = 0, paused = false, fx, botPickAt = 0, lockCards = 0, hot = -1;
+
+  function newRun(go, wave, levels, watching) {
+    if (stats) stats.finish();      // a restart or a switch closes the run in progress
+    // The comment box sits where the right thumb parries, so a new run puts it away.
+    if (go && askedBefore && window.parryFeedback) window.parryFeedback.playing(ID);
+    shape(); clock = 0; frozen = 0; paused = false; botPickAt = 0; stick = null; $('knob').hidden = true;
+    fx = { sparks: [], words: [], gone: [], rings: [], shake: 0, flash: 0, tint: 0, swing: 0, face: 0, banner: '', hint: '', bannerAt: -9999, ghosts: [], rise: 0 };
+    bot = null;
+    game = Core.createGame(cfg, { w: tall ? 620 : 960, h: tall ? 760 : 560, reward: choice.reward, onEvent: onEvent });
+    S = game.state;
+    if (watching) bot = Core.createBot(game, { early: function (r) { return 30 + r() * 110; }, skip: 0.05, seed: Date.now() & 65535 });
+    fit(); last = performance.now(); showBuild(); showChoice();
+    if (go) { cover(''); walk(); game.start(wave, levels); showBuild(); }
+    else cover('<p class="big">Frog has no attack</p><p>Parry to hurt things. So walk toward them.</p><button type="button" id="go">Start</button><p>' + (touch ? 'Drag on the left to walk, tap on the right to parry.' : 'Arrow keys or WASD to walk. Space or click to parry.') + '</p>');
+  }
+  function cover(html) { $('cover').hidden = !html; $('cover').innerHTML = html; var g = $('go'); if (g) g.onclick = function () { ensureAudio(); if (paused) return pause(); newRun(true); }; }
+
+  // ---- What happened, shown and heard ----------------------------------------
+  function spark(x, y, n, color, v) { for (var i = 0; i < n && fx.sparks.length < 160; i++) { var a = Math.random() * 6.28, k = v * (0.3 + Math.random()); fx.sparks.push({ x: x, y: y, vx: Math.cos(a) * k, vy: Math.sin(a) * k, life: 1, c: color }); } }
+  function word(t, x, y, c, size) { if (fx.words.length < 24) fx.words.push({ t: t, x: x, y: y, life: 1, c: c, s: size || 20 }); }
+  function ring(x, y, r, c) { fx.rings.push({ x: x, y: y, r: r, life: 1, c: c }); }
+  function shake(n) { if (!calm) fx.shake = Math.max(fx.shake, n); }
+  function onEvent(name, d) {
+    if (REPORTED[name]) { report(name, d); record(name, d); }
+    var f = S.frog, now = performance.now();
+    if (name === 'wave') { fx.banner = d.name; fx.hint = d.hint; fx.bannerAt = now; tone('triangle', 196, 196, 0.25, 0.2); tone('triangle', 294, 294, 0.4, 0.2, 0.12); }
+    else if (name === 'press') { fx.swing = 1; noise(1800, 0.07, 0.08); }
+    else if (name === 'parry') {
+      fx.face = Math.atan2(d.y - f.y, d.x - f.x); var n = note(d.combo - 1), px = f.x + Math.cos(fx.face) * 34, py = f.y + Math.sin(fx.face) * 34;
+      tone('triangle', n, n, 0.18, 0.3); noise(5000, 0.05, 0.2, 'highpass');
+      if (d.kind === 'moon') { noise(200, 0.7, 0.9, 'lowpass'); tone('sine', 110, 30, 0.8, 0.8); shake(20); fx.flash = calm ? 0.1 : 0.6; }
+      if (d.perfect) {
+        tone('sine', n * 2, n * 2, 0.3, 0.16); spark(px, py, 12, '#fff', 330); word('Perfect', f.x, f.y - 46, '#fff', 20); shake(5);
+        // The tiny freeze that gives a perfect parry its weight. Rules are
+        // paused with the picture, so it costs the player no timing.
+        frozen = Math.max(frozen, now + (calm ? 0 : d.kind === 'moon' ? 160 : 55));
+      } else { spark(px, py, 5, GOLD, 200); shake(2); }
+    }
+    else if (name === 'hurt') { if (now - lastHurt > 40) { lastHurt = now; tone('square', 170, 90, 0.07, 0.1); } spark(d.x, d.y, 4, MINT, 180); word(String(d.dmg), d.x + (Math.random() - 0.5) * 30, d.kind === 'moon' ? 70 : d.y - 30, MINT, 18 + Math.min(20, d.dmg * 2)); }
+    else if (name === 'felled') { fx.gone.push({ x: d.x, y: d.y, kind: d.kind, life: 1, a: Math.atan2(d.y - f.y, d.x - f.x) }); tone('triangle', 420, 110, 0.18, 0.18); }
+    else if (name === 'hit') { noise(400, 0.25, 0.6, 'lowpass'); tone('sine', 150, 45, 0.3, 0.6); fx.tint = 1; shake(12); word('Hit by ' + ({ club: 'a club', arrow: 'a shot', pot: 'what fell on you', charge: 'a boar', moon: 'THE MOON' })[d.by], f.x, f.y - 50, '#fff', 22); }
+    else if (name === 'miss') { tone('sine', 230, 130, 0.14, 0.14); word('Nothing there', f.x, f.y - 46, '#fff', 17); }
+    else if (name === 'missed') { noise(d.kind === 'club' ? 900 : 300, 0.14, 0.14, d.kind === 'club' ? 'bandpass' : 'lowpass'); if (d.kind === 'pot') spark(d.x, d.y, 8, INK, 180); }
+    else if (name === 'fly') { tone('sine', 700, 1100, 0.07, 0.1); }
+    else if (name === 'blast') { ring(d.x, d.y, d.r, GOLD); noise(260, 0.3, 0.45, 'lowpass'); shake(4); }
+    else if (name === 'shock') { ring(f.x, f.y, 240, '#fff'); tone('sine', 180, 50, 0.3, 0.35); }
+    else if (name === 'flop') { ring(d.x, d.y, 70, MINT); tone('sine', 120, 50, 0.16, 0.4); }
+    else if (name === 'bullet') { tone('sine', 440, 70, 0.6, 0.35); word('Bullet time', f.x, f.y - 74, GOLD, 24); }
+    else if (name === 'comboLost') { if (d.combo > 3) word('Combo lost', f.x, f.y - 76, GOLD, 18); }
+    else if (name === 'fire') tone('triangle', 620, 300, 0.08, 0.1);
+    else if (name === 'charge') noise(500, 0.3, 0.2);
+    else if (name === 'moonfall') tone('sine', 420, 60, 1.2, 0.25);
+    else if (name === 'heal') { word('+1 heart', f.x, f.y - 60, '#fff', 18); tone('sine', 520, 780, 0.2, 0.2); }
+    else if (name === 'banked') { word('Meter full', f.x, f.y - 74, GOLD, 22); tone('triangle', 523, 523, 0.12, 0.25); tone('triangle', 784, 784, 0.25, 0.25, 0.1); }
+    else if (name === 'cleared') { fx.banner = d.wave === 6 ? 'You parried the moon' : 'Cleared'; fx.hint = d.wave === 6 ? '' : 'Grab the flies'; fx.bannerAt = now; [392, 494, 587].forEach(function (h, i) { tone('triangle', h, h, 0.25, 0.2, i * 0.09); }); }
+    else if (name === 'draft') dealCards();
+    else if (name === 'picked') { tone('triangle', 330, 660, 0.18, 0.25); showBuild(); }
+    else if (name === 'gameOver' || name === 'won') end(d, name === 'won');
+  }
+  function buildText(l) { return Object.keys(UP).filter(function (k) { return l[k]; }).map(function (k) { return UP[k].name + ' ' + l[k]; }).join(', ') || 'no upgrades'; }
+  function end(d, won) {
+    (won ? [392, 494, 587, 784] : [330, 262, 196]).forEach(function (h, i) { tone('triangle', h, h, 0.4, 0.25, 0.2 + i * 0.15); });
+    var line = (won ? 'Parried the moon' : 'Fell in wave ' + d.wave + ' of 6') + ' in ' + Math.floor(d.timeMs / 60000) + ':' + ('0' + Math.floor(d.timeMs / 1000) % 60).slice(-2);
+    var stats = d.parried + ' parries, ' + d.perfect + ' perfect, best combo ' + d.bestCombo + '. ' + buildText(S.level) + '.';
+    if (!bot) {
+      var li = document.createElement('li'); li.textContent = (choice.level === 'easy' ? 'Easy, ' : 'Normal, ') + (S.reward === 'extra' ? 'extra picks' : 'stronger picks') + ': ' + line + '. ' + stats;
+      if ($('log').textContent === 'None yet.') $('log').textContent = ''; $('log').prepend(li); while ($('log').children.length > 6) $('log').lastChild.remove();
+    }
+    cover('<p class="big">' + (won ? 'You are insane' : 'Frog is flat') + '</p><p>' + line + '. ' + stats + '</p><button type="button" id="go">Again</button>');
+    // A short guard, so the last panicked press does not start the next run.
+    lockCards = performance.now() + 900; $('go').disabled = true; var g = $('go'); setTimeout(function () { g.disabled = false; }, 900);
+  }
+
+  // ---- Cards -----------------------------------------------------------------
+  function dealCards() {
+    stick = null; $('knob').hidden = true; hot = -1; botPickAt = performance.now() + 1500;
+    lockCards = performance.now() + 500;       // keeps the last parry from taking a card by accident
+    // The core announces the deal before it finishes its step, so draw on the next tick.
+    setTimeout(function () {
+      if (S.mode !== 'draft') return;
+      cover('<p class="big">' + (S.picks > 1 ? 'Pick one, then ' + (S.picks - 1) + ' more' : 'Pick one') + '</p><p>' + (S.offer.some(function (c) { return c.plus; }) ? 'Your full meter made one card stronger.' : S.picks > 1 ? 'Your full meter earned extra picks.' : 'Next: ' + Core.WAVES[S.wave].name) + '</p><div id="cards" class="locked">' + S.offer.map(function (c, i) {
+        var l = game.after(c), have = S.level[c.id];
+        return '<button type="button" class="card' + (c.plus ? ' plus' : '') + '" data-i="' + i + '">' + icon(c.id) + '<b>' + UP[c.id].name + '<small>' + (have ? 'Level ' + have + ' to ' + l : l > 1 ? 'New, level ' + l : 'New') + '</small></b>' + (c.plus ? '<span><i class="tag" style="font-style:normal">' + (c.plus + 1) + ' levels for one cost</i></span>' : '') + '<span>' + UP[c.id].gain(l) + '</span><span class="cost">' + UP[c.id].cost + '</span></button>';
+      }).join('') + '</div>' + (touch ? '' : '<p>Click one, or press 1, 2 or 3</p>'));
+      setTimeout(function () { var c = $('cards'); if (c) c.classList.remove('locked'); }, 480);
+    }, 0);
+  }
+  function take(i) {
+    if (S.mode !== 'draft' || performance.now() < lockCards || !S.offer[i]) return;
+    game.choose(i); if (S.mode === 'playing') { cover(''); clock = S.t; last = performance.now(); walk(); }
+  }
+  $('cover').addEventListener('click', function (e) { var b = e.target.closest('.card'); if (b && !bot) take(+b.dataset.i); });
+  function showBuild() {
+    var html = Object.keys(UP).filter(function (k) { return S.level && S.level[k]; }).map(function (k) { return '<span>' + icon(k) + UP[k].name + ' ' + S.level[k] + '</span>'; }).join('');
+    $('build').innerHTML = html || '<span>No upgrades yet. You pick one after each wave.</span>';
+  }
+
+  // ---- Input -----------------------------------------------------------------
+  var keys = {}, stick = null, DIR = { ArrowLeft: [-1, 0], KeyA: [-1, 0], ArrowRight: [1, 0], KeyD: [1, 0], ArrowUp: [0, -1], KeyW: [0, -1], ArrowDown: [0, 1], KeyS: [0, 1] };
+  function walk() {
+    if (bot || !game) return;
+    var x = 0, y = 0; if (stick) { x = stick.x; y = stick.y; } else for (var k in keys) if (keys[k]) { x += DIR[k][0]; y += DIR[k][1]; }
+    game.move(x, y);
+  }
+  /** The game clock at this instant, so a press is judged when it happened and not at the last frame. */
+  function gameNow() { var n = performance.now(); return n < frozen ? clock : clock + Math.min(100, n - last) * game.rate(); }
+  function parry() { if (S.mode === 'playing' && !paused && !bot) { ensureAudio(); var w = gameNow(); game.press(w); } }
+  window.addEventListener('keydown', function (e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    var slider = e.target.matches && e.target.matches('input');
+    if (DIR[e.code] && !(slider && S.mode !== 'playing')) {
+      keys[e.code] = true; walk(); e.preventDefault();
+      if (S.mode === 'draft' && !e.repeat) { var x = DIR[e.code][0] || DIR[e.code][1]; hot = hot < 0 ? (x > 0 ? 0 : S.offer.length - 1) : (hot + x + S.offer.length) % S.offer.length; document.querySelectorAll('.card').forEach(function (c, i) { c.classList.toggle('on', i === hot); }); }
+    }
+    else if (e.code === 'Space' || e.code === 'Enter') {
+      // During a fight Space always parries, whatever has the focus. Between
+      // fights a control reached with the Tab key keeps its own Space.
+      var onControl = document.activeElement && document.activeElement.matches('button, summary, input') && S.mode !== 'playing';
+      if (onControl) return;
+      e.preventDefault(); if (e.repeat) return;
+      if (bot) newRun(true); else if (paused) pause(); else if (S.mode === 'playing') parry(); else if (S.mode === 'draft') take(hot);
+      else if (performance.now() > lockCards) { ensureAudio(); newRun(true); }
+    }
+    else if (/^Digit[123]$/.test(e.code) && !bot) take(+e.code[5] - 1);
+    else if (e.code === 'KeyR') newRun(true); else if (e.code === 'KeyP') pause(); else if (e.code === 'KeyM') mute();
+  });
+  window.addEventListener('keyup', function (e) { if (DIR[e.code]) { keys[e.code] = false; walk(); } if (e.code === 'Space' && S.mode === 'playing') e.preventDefault(); });
+  // A key released in another window never reports back, and Frog would walk forever.
+  window.addEventListener('blur', function () { keys = {}; stick = null; $('knob').hidden = true; walk(); });
+  document.addEventListener('visibilitychange', function () { if (document.hidden && S.mode === 'playing' && !paused && !bot) pause(); });
+
+  /* Touch: the left half is a stick that appears under the thumb, the right half parries. Both work at once. */
+  stage.addEventListener('pointerdown', function (e) {
+    if (e.target.closest('button')) return;
+    if (e.pointerType === 'touch' && !touch) { touch = true; fit(); }
+    if (S.mode !== 'playing' || paused) return;
+    e.preventDefault(); if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); window.focus();
+    if (bot) return newRun(true);
+    var b = stage.getBoundingClientRect();
+    if (e.pointerType === 'touch' && e.clientX - b.left < b.width / 2 && !stick) {
+      stick = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: 0, y: 0 };
+      $('knob').style.left = e.clientX - b.left + 'px'; $('knob').style.top = e.clientY - b.top + 'px'; $('knob').firstChild.style.transform = ''; $('knob').hidden = false; walk();
+    } else if (e.pointerType === 'touch' || e.button === 0) parry();
+  });
+  window.addEventListener('pointermove', function (e) {
+    if (!stick || e.pointerId !== stick.id) return;
+    // Full speed after 34 px. A small dead zone lets a resting thumb stand still.
+    var dx = e.clientX - stick.x0, dy = e.clientY - stick.y0, l = Math.hypot(dx, dy), k = l < 7 ? 0 : Math.min(1, l / 34) / l;
+    stick.x = dx * k; stick.y = dy * k; $('knob').firstChild.style.transform = 'translate(' + stick.x * 36 + 'px,' + stick.y * 36 + 'px)'; walk();
+  });
+  ['pointerup', 'pointercancel'].forEach(function (t) { window.addEventListener(t, function (e) { if (stick && e.pointerId === stick.id) { stick = null; $('knob').hidden = true; walk(); } }); });
+  // Older iPhones scroll and zoom from touch events even with touch-action set.
+  stage.addEventListener('touchmove', function (e) { if (S.mode === 'playing') e.preventDefault(); }, { passive: false });
+
+  function pause() {
+    if (S.mode !== 'playing') return; paused = !paused; last = performance.now();
+    if (paused) { cover('<p class="big">Paused</p><button type="button" id="go">Keep going</button>'); } else { cover(''); walk(); }
+  }
+  function mute() { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.7; showChoice(); }
+  function showChoice() {
+    document.querySelectorAll('[data-set]').forEach(function (b) { var on = choice[b.dataset.set] === b.dataset.v; b.setAttribute('aria-pressed', on); b.textContent = b.textContent.replace(/^\u2713 /, ''); if (on) b.textContent = '\u2713 ' + b.textContent; });
+    $('mute').textContent = (muted ? 'Unmute' : 'Mute') + ' (M)'; $('calm').setAttribute('aria-pressed', calm);
+  }
+  document.querySelectorAll('[data-set]').forEach(function (b) { b.onclick = function () { choice[b.dataset.set] = b.dataset.v; if (b.dataset.set === 'level') { applyLevel(); sliders(); } save(); newRun(false); }; });
+  // `total` levels spread at random: some will be awful, some broken. That is the point.
+  function madBuild(total) { var k = Object.keys(UP), l = {}; while (total > 0) { var x = k[Math.floor(Math.random() * k.length)]; if ((l[x] || 0) < Core.MAX_LEVEL) { l[x] = (l[x] || 0) + 1; total--; } } return l; }
+  $('moonBare').onclick = function () { ensureAudio(); newRun(true, 6); };
+  $('moonMad').onclick = function () { ensureAudio(); newRun(true, 6, madBuild(16)); };
+  $('restart').onclick = function () { ensureAudio(); newRun(true); };
+  $('pause').onclick = pause; $('mute').onclick = mute; $('calm').onclick = function () { calm = !calm; showChoice(); };
+  $('watch').onclick = function () { ensureAudio(); newRun(true, 1, null, true); };
+  $('reset').onclick = function () { applyLevel(); sliders(); };
+  // Controls let go of the keyboard once the mouse or finger is done (detail 0 is a keyboard click).
+  // Buttons below the arena start runs, so bring it back into view too.
+  document.addEventListener('click', function (e) { if (e.detail && document.activeElement && document.activeElement !== document.body) document.activeElement.blur(); if (e.target.closest('.bar') && S.mode === 'playing') { var t = stage.getBoundingClientRect().top; if (t < 0) stage.scrollIntoView({ block: 'start' }); } });
+  function sliders() {
+    $('sliders').innerHTML = [['blockMs', 'Block window', 150, 600, 10, ' ms'], ['perfectMs', 'Perfect window', 40, 200, 5, ' ms'], ['graceMs', 'Late forgiveness', 0, 200, 10, ' ms'], ['missWaitMs', 'Wait after an empty press', 0, 800, 20, ' ms'], ['pacePct', 'Enemy speed', 50, 160, 5, '%'], ['walk', 'Walking speed', 120, 340, 5, ''], ['hearts', 'Hearts', 1, 15, 1, ''], ['meterNeed', 'Meter size in the first wave', 4, 40, 1, ''], ['perfectFill', 'Meter per perfect parry', 0, 8, 1, ''], ['flyFill', 'Meter per fly', 0, 8, 1, '']].map(function (c) {
+      return '<label for="c-' + c[0] + '">' + c[1] + '<output>' + cfg[c[0]] + c[5] + '</output><input type="range" id="c-' + c[0] + '" min="' + c[2] + '" max="' + c[3] + '" step="' + c[4] + '" value="' + cfg[c[0]] + '" data-u="' + c[5] + '"></label>';
+    }).join('');
+  }
+  $('sliders').addEventListener('input', function (e) { cfg[e.target.id.slice(2)] = +e.target.value; e.target.previousElementSibling.textContent = e.target.value + e.target.dataset.u; });
+  window.addEventListener('resize', function () { if (S.mode === 'ready') newRun(false); else fit(); });
+
+  // ---- Drawing ---------------------------------------------------------------
+  function circle(x, y, r, fill, stroke, lw) { ctx.beginPath(); ctx.arc(x, y, Math.max(0, r), 0, 6.2832); if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 2; ctx.stroke(); } }
+  function oval(x, y, rx, ry, fill, stroke, lw) { ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, 6.2832); ctx.fillStyle = fill; ctx.fill(); if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 2; ctx.stroke(); } }
+  function poly(p, fill, stroke, lw) { ctx.beginPath(); for (var i = 0; i < p.length; i += 2) ctx.lineTo(p[i], p[i + 1]); ctx.closePath(); if (fill) { ctx.fillStyle = fill; ctx.fill(); } if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw || 2; ctx.lineJoin = 'round'; ctx.stroke(); } }
+  function line(x, y, x2, y2, c, w) { ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x2, y2); ctx.strokeStyle = c; ctx.lineWidth = w; ctx.lineCap = 'round'; ctx.stroke(); }
+  function text(t, x, y, size, c, align, edge) { ctx.font = '700 ' + size + 'px "Arial Rounded MT Bold","Avenir Next","Trebuchet MS",system-ui,sans-serif'; ctx.textAlign = align || 'center'; ctx.textBaseline = 'middle'; if (edge) { ctx.strokeStyle = INK; ctx.lineWidth = size / 5; ctx.lineJoin = 'round'; ctx.strokeText(t, x, y); } ctx.fillStyle = c; ctx.fillText(t, x, y); }
+  /* Red fills up, then it lands. k runs 0 to 1. Every timed blow uses this shape. */
+  function danger(x, y, r, k) { circle(x, y, r, 'rgba(181,18,47,.22)', RED, 3); circle(x, y, r * Math.min(1, k), 'rgba(181,18,47,.55)'); }
+
+  var SKIN = '#9a86e0', CLOTH = '#2d2158';
+  function goblin(e, now) {
+    var wind = e.mode === 'wind', k = wind ? 1 - (e.at - S.t) / (e.at - e.since) : 0, left = S.frog.x < e.x ? -1 : 1, bob = e.mode === 'walk' ? Math.sin(S.t / 90 + e.id) * 2 : 0, big = e.kind === 'giant' ? 2.5 : 1;
+    ctx.save(); ctx.translate(e.x, e.y); oval(0, 16 * big, 18 * big, 6 * big, 'rgba(29,23,56,.28)'); ctx.scale(big === 1 ? 1.35 : big, big === 1 ? 1.35 : big); ctx.translate(0, bob - (big === 1 ? 3 : 0));
+    if (e.mode === 'stun' || e.mode === 'flung') ctx.rotate(Math.sin(S.t / 40) * 0.25);
+    ctx.scale(left, 1);
+    var edge = wind || e.mode === 'charge' ? '#fff' : INK, lw = (wind ? 3.5 : 2.5) / Math.sqrt(big);
+    if (e.kind === 'charger') {
+      oval(2, 8, 27, 14, '#6b3a2e', edge, lw); oval(24, 7, 9, 8, '#8a5140', edge, lw); poly([28, 12, 36, 4, 31, 14], CREAM, INK, 1.5); circle(22, 2, 2, '#fff');
+      ctx.translate(-4, -12); ctx.scale(0.85, 0.85);
+    }
+    poly([-12, 18, -9, -4, 9, -4, 12, 18], CLOTH, edge, lw);
+    poly([-10, -12, -27, -20, -12, -4], SKIN, edge, lw); poly([10, -12, 25, -20, 12, -4], SKIN, edge, lw);
+    oval(0, -10, 13, 11, SKIN, edge, lw);
+    if (e.kind === 'archer') poly([-14, -10, -2, -28, 14, -10, 8, -14, -8, -14], '#d9483b', edge, lw);
+    oval(3, -11, 3, 3.6, '#fff'); oval(10, -11, 2.6, 3.4, '#fff'); circle(4, -11, 1.5, INK); circle(10.6, -11, 1.4, INK); line(2, -4, 9, -5, INK, 2);
+    if (e.kind === 'club') { ctx.translate(11, 4); ctx.rotate(wind ? -0.5 - 1.5 * Math.min(1, k * 1.6) + (k > 0.9 ? (k - 0.9) * 26 : 0) : 0.3); poly([-2.5, 2, -6, -26, 0, -32, 6, -26, 2.5, 2], '#a8683a', edge, lw); }
+    if (e.kind === 'archer') { ctx.strokeStyle = '#a8683a'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(8, 3, 15, -1.3, 1.3); ctx.stroke(); var s = wind ? 11 * Math.min(1, k) : 0; ctx.strokeStyle = CREAM; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.moveTo(12, -11); ctx.lineTo(12 - s, 3); ctx.lineTo(12, 17); ctx.stroke(); }
+    if (e.kind === 'potter' || e.kind === 'giant') { if (e.mode !== 'stun') thing(e.kind === 'giant' ? ['barrel', 'cow', 'house'][e.throws % 3] : 'pot', 0, -32 - (wind ? 6 * k : 0), 0.5 + 0.12 * (e.kind === 'giant')); }
+    ctx.restore();
+    if (e.hp < e.max) { var w = e.kind === 'giant' ? 90 : 38, y = e.y + 28 * big + 2; ctx.fillStyle = INK; ctx.fillRect(e.x - w / 2, y, w, 6); ctx.fillStyle = MINT; ctx.fillRect(e.x - w / 2 + 1, y + 1, (w - 2) * e.hp / e.max, 4); }
+    if (S.t - e.hurtAt < 90) circle(e.x, e.y - 2, e.r + 6, 'rgba(255,255,255,.6)');
+    // Who is attacking has to be obvious from anywhere: white outline plus a mark overhead.
+    if (wind) poly([e.x - 9, e.y - 68 * big, e.x + 9, e.y - 68 * big, e.x, e.y - 53 * big], '#fff', INK, 2);
+  }
+  /* Everything that gets thrown, from sensible to not. */
+  function thing(look, x, y, k) {
+    ctx.save(); ctx.translate(x, y); ctx.scale(k, k);
+    if (look === 'barrel') { poly([-20, -24, 20, -24, 25, 0, 20, 24, -20, 24, -25, 0], '#a8683a', INK, 4); line(-23, -10, 23, -10, INK, 4); line(-23, 10, 23, 10, INK, 4); }
+    else if (look === 'cow') { [-20, -10, 12, 22].forEach(function (a) { line(a, 12, a, 28, INK, 7); }); oval(0, 2, 32, 18, '#fff', INK, 4); oval(-10, -3, 9, 7, INK); oval(12, 6, 7, 5, INK); oval(34, -12, 12, 10, '#fff', INK, 4); oval(40, -8, 6, 5, '#ffb3b3'); circle(33, -15, 2, INK); line(26, -22, 22, -28, INK, 4); line(38, -22, 42, -28, INK, 4); }
+    else if (look === 'house') { poly([-32, -4, 32, -4, 32, 32, -32, 32], CREAM, INK, 4); poly([-42, -2, 0, -40, 42, -2], '#d9483b', INK, 4); poly([-8, 32, -8, 10, 8, 10, 8, 32], '#6b3a2e', INK, 3); poly([14, 6, 26, 6, 26, 18, 14, 18], '#8fd3ff', INK, 3); }
+    else if (look === 'rock') { poly([-24, 6, -14, -20, 10, -24, 26, -4, 16, 20, -10, 22], '#e9dfc4', INK, 4); circle(-4, -4, 5, '#c9bd9c'); circle(10, 6, 4, '#c9bd9c'); }
+    else { poly([-10, -24, 10, -24, 8, -16, 22, 2, 12, 22, -12, 22, -22, 2, -8, -16], '#e8a33d', INK, 4); line(-18, 2, 18, 2, INK, 3); }
+    ctx.restore();
+  }
+  function shot(b) {
+    var a = Math.atan2(b.vy, b.vx), c = b.mine ? MINT : b.back ? GOLD : '#fff';
+    ctx.save(); ctx.translate(b.x, b.y);
+    if (b.mine || b.back) { ctx.globalAlpha = 0.5; line(0, 0, -Math.cos(a) * 34, -Math.sin(a) * 34, c, 7); ctx.globalAlpha = 1; }
+    if (b.look === 'arrow') { ctx.rotate(a); line(-20, 0, 12, 0, INK, 8); line(-20, 0, 12, 0, c, 4); poly([10, -8, 24, 0, 10, 8], b.mine ? MINT : b.back ? GOLD : '#e02b47', INK, 2.5); }
+    else if (b.look === 'spark') { ctx.rotate(a); ctx.beginPath(); ctx.arc(-8, 0, 18, -1, 1); ctx.strokeStyle = INK; ctx.lineWidth = 10; ctx.lineCap = 'round'; ctx.stroke(); ctx.strokeStyle = c; ctx.lineWidth = 5; ctx.stroke(); }
+    else { circle(0, 0, 24, null, c, 4); ctx.rotate(S.t / 90); thing(b.look, 0, 0, 0.5); }
+    ctx.restore();
+  }
+  function frog(x, y, now) {
+    var f = S.frog, flick = S.t < f.safeUntil && S.mode === 'playing' && S.t - S.waveAt > 900 && Math.floor(S.t / 80) % 2, up = f.hop ? Math.sin((S.t - f.hop.from) / (f.hop.until - f.hop.from) * 3.14) * 34 : 0, moving = f.mx || f.my, sq = moving ? Math.sin(S.t / 60) * 0.06 : 0;
+    oval(x, y + 17, 20, 6, 'rgba(29,23,56,.35)'); if (flick) return;
+    ctx.save(); ctx.translate(x, y - up - 3); ctx.scale(1.25 * (1 + sq), 1.25 * (1 - sq));
+    oval(-14, 13, 9, 6, '#3c9a3f', INK, 2.5); oval(14, 13, 9, 6, '#3c9a3f', INK, 2.5);
+    oval(0, 3, 19, 16, '#5cc94f', INK, 3); oval(0, 9, 11, 8, '#e4f7b0');
+    circle(-9, -12, 7.5, '#5cc94f', INK, 3); circle(9, -12, 7.5, '#5cc94f', INK, 3); var lx = Math.cos(fx.face) * 2, ly = Math.sin(fx.face) * 2;
+    circle(-9, -12, 4.5, '#fff'); circle(9, -12, 4.5, '#fff'); circle(-9 + lx, -12 + ly, 2.4, INK); circle(9 + lx, -12 + ly, 2.4, INK);
+    if (S.mode === 'over') line(-5, 4, 5, 4, INK, 2.5); else { ctx.beginPath(); ctx.arc(0, -1, 7, 0.4, 2.7); ctx.strokeStyle = INK; ctx.lineWidth = 2.5; ctx.stroke(); }
+    // The shield is a pot lid on the side of the last parry. Glass shows as glass.
+    ctx.rotate(fx.face); ctx.translate(20 + fx.swing * 9, 0); oval(0, 0, 7, 17, S.level && S.level.glass ? 'rgba(200,245,255,.8)' : '#d8a04a', INK, 3); circle(3, 0, 3.5, INK); ctx.restore();
+  }
+
+  function draw(now) {
+    var f = S.frog, slow = game.rate() < 1, i; ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    ctx.fillStyle = '#0d3f47'; ctx.fillRect(0, 0, W, H);
+    if (fx.shake > 0.3) ctx.translate((Math.random() - 0.5) * fx.shake, (Math.random() - 0.5) * fx.shake);
+    ctx.save(); ctx.translate(OX, OY); var w = S.w, h = S.h, moon = S.foes.find(function (e) { return e.kind === 'moon'; });
+    // The terrace: coral, because a green frog and indigo goblins both stand out on it.
+    ctx.fillStyle = '#082c33'; ctx.beginPath(); ctx.roundRect(-8, 0, w + 16, h + 14, 34); ctx.fill();
+    ctx.fillStyle = '#f08f76'; ctx.beginPath(); ctx.roundRect(-8, -8, w + 16, h + 16, 34); ctx.fill(); ctx.save(); ctx.clip();
+    ctx.strokeStyle = 'rgba(190,85,72,.4)'; ctx.lineWidth = 2; for (var yy = 0, n = 0; yy < h + 10; yy += 70, n++) { ctx.beginPath(); ctx.moveTo(-8, yy); ctx.lineTo(w + 8, yy); for (var xx = n % 2 ? 50 : 0; xx < w + 10; xx += 100) { ctx.moveTo(xx, yy); ctx.lineTo(xx, yy + 70); } ctx.stroke(); }
+    if (S.wave === 6) { ctx.fillStyle = 'rgba(20,16,56,.45)'; ctx.fillRect(-8, -8, w + 16, h + 16); }
+    fx.slow = (fx.slow || 0) + ((slow ? 1 : 0) - (fx.slow || 0)) * 0.15; if (fx.slow > 0.02) { ctx.fillStyle = 'rgba(8,44,80,' + fx.slow * 0.55 + ')'; ctx.fillRect(-8, -8, w + 16, h + 16); }
+
+    // Ground marks first, so bodies never hide behind them.
+    S.foes.forEach(function (e) {
+      var k = 1 - (e.at - S.t) / (e.at - e.since);
+      if (e.mode === 'wind' && e.kind === 'club') danger(e.x, e.y, Core.KINDS.club.reach, k);
+      if (e.mode === 'wind' && e.kind === 'archer') { ctx.save(); ctx.setLineDash([10, 10]); line(e.x, e.y, e.x + Math.cos(e.dir) * 1200, e.y + Math.sin(e.dir) * 1200, 'rgba(181,18,47,.8)', 2 + 3 * k); ctx.restore(); }
+      if (e.kind === 'charger' && (e.mode === 'wind' || e.mode === 'charge')) { ctx.save(); ctx.translate(e.x, e.y); ctx.rotate(e.dir); ctx.fillStyle = 'rgba(181,18,47,.25)'; ctx.fillRect(0, -28, 1200, 56); ctx.fillStyle = 'rgba(181,18,47,.5)'; ctx.fillRect(0, -28 * Math.min(1, k), 1200, 56 * Math.min(1, k)); ctx.restore(); }
+    });
+    S.pots.forEach(function (p) { danger(p.x, p.y, p.r, 1 - (p.at - S.t) / (p.at - p.since)); });
+    if (moon && moon.mode === 'fall') { var mk = 1 - (moon.at - S.t) / (moon.at - moon.since); circle(f.x, f.y, Math.hypot(w, h) * (0.2 + 0.8 * mk), 'rgba(181,18,47,' + (0.15 + 0.3 * mk) + ')'); circle(f.x, f.y, 48 + 300 * (1 - mk), null, '#fff', 6); }
+    ctx.restore();
+
+    S.flies.forEach(function (o) { if (o.until - S.t < 2000 && Math.floor(S.t / 120) % 2) return; var y = o.y + Math.sin(S.t / 110 + o.x) * 4, v = Math.sin(S.t / 18) * 5; oval(o.x - 7, y - 5, 8, 4 + v * 0.3, 'rgba(255,255,255,.85)'); oval(o.x + 7, y - 5, 8, 4 + v * 0.3, 'rgba(255,255,255,.85)'); oval(o.x, y, 6, 8, GOLD, INK, 2.5); });
+
+    // Who the bounce will go to, and whether a press would catch something now.
+    var inc = S.mode === 'playing' ? game.incoming() : [], aim = S.mode === 'playing' && game.aimAt(inc[0] && inc[0].foe);
+    if (aim && aim.kind !== 'moon') { var r = aim.r + 12; ctx.strokeStyle = MINT; ctx.lineWidth = 4; ctx.lineCap = 'round'; for (i = 0; i < 4; i++) { ctx.beginPath(); ctx.arc(aim.x, aim.y, r, i * 1.571 + 0.45, i * 1.571 + 1.12); ctx.stroke(); } }
+    var hotRing = inc.length && inc[0].ttc <= game.blockMs() * 0.9, up = S.press && S.t <= S.press.until;
+    if (S.mode === 'playing') {
+      circle(f.x, f.y, cfg.ring, up ? 'rgba(143,245,210,.35)' : hotRing ? 'rgba(255,216,74,.4)' : null, up ? MINT : hotRing ? GOLD : S.t < S.lockUntil ? 'rgba(29,23,56,.35)' : 'rgba(255,241,214,.75)', up || hotRing ? 6 : 2.5);
+      // While the shield rests, the ring refills, so you can see when it is back.
+      if (!up && S.t < S.missUntil) { ctx.beginPath(); ctx.arc(f.x, f.y, cfg.ring, -1.57, -1.57 + 6.28 * (1 - (S.missUntil - S.t) / cfg.missWaitMs)); ctx.strokeStyle = CREAM; ctx.lineWidth = 4; ctx.stroke(); }
+    }
+    if (slow && !calm && (f.mx || f.my)) fx.ghosts.push({ x: f.x, y: f.y, life: 1 }); fx.ghosts = fx.ghosts.filter(function (g) { g.life -= 0.06; oval(g.x, g.y, 18, 17, 'rgba(143,245,210,' + Math.max(0, g.life * 0.25) + ')'); return g.life > 0; });
+
+    var actors = S.foes.filter(function (e) { return e.kind !== 'moon'; }).map(function (e) { return { y: e.y, e: e }; }); actors.push({ y: f.y }); actors.sort(function (a, b) { return a.y - b.y; });
+    actors.forEach(function (a) { if (a.e) goblin(a.e, now); else frog(f.x, f.y, now); });
+    fx.gone.forEach(function (g) { ctx.save(); ctx.globalAlpha = Math.max(0, g.life); var d = (1 - g.life) * 130; ctx.translate(g.x + Math.cos(g.a) * d, g.y + Math.sin(g.a) * d - Math.sin((1 - g.life) * 3.14) * 50); ctx.rotate((1 - g.life) * 7); var k = g.kind === 'giant' ? 2.3 : 1; oval(0, 0, 13 * k, 12 * k, SKIN, INK, 2.5); text('x x', 0, -2, 12 * k, INK); ctx.restore(); });
+    S.shots.forEach(shot);
+    // Falling things arc from the thrower and come down on their mark.
+    S.pots.forEach(function (p) { var k = 1 - (p.at - S.t) / (p.at - p.since), top = p.look === 'rock'; ctx.save(); ctx.translate(top ? p.x : p.fx + (p.x - p.fx) * k, top ? p.y - (1 - k) * 500 : p.fy + (p.y - p.fy) * k - Math.sin(k * 3.14) * 170); ctx.rotate(Math.sin(k * 9) * 0.5); thing(p.look, 0, 0, p.r / 62 * 0.9); ctx.restore(); });
+    if (moon) { drawMoon(moon); if (moon.mode === 'fall') { frog(f.x, f.y, now); circle(f.x, f.y, cfg.ring, null, hotRing ? GOLD : CREAM, hotRing ? 6 : 2.5); } }   // the moon must never hide the one thing you are steering
+
+    fx.rings = fx.rings.filter(function (r) { circle(r.x, r.y, r.r * (1 - r.life * r.life), null, r.c, 10 * r.life); return r.life > 0; });
+    fx.sparks.forEach(function (p) { line(p.x, p.y, p.x - p.vx * 0.03, p.y - p.vy * 0.03, p.c, 4 * p.life + 1); });
+    fx.words.forEach(function (o) { ctx.globalAlpha = Math.min(1, o.life * 2); var s = o.s * (tall ? 1.35 : 1); ctx.font = '700 ' + s + 'px system-ui'; var hw = ctx.measureText(o.t).width / 2 + 8; text(o.t, Math.max(hw, Math.min(w - hw, o.x)), Math.max(16, o.y - (1 - o.life) * 30), s, o.c, 'center', true); ctx.globalAlpha = 1; });
+    var ba = (now - fx.bannerAt) / 1000, long = S.t - S.waveAt < 4200 ? 3.8 : 2;
+    if (ba < long && S.mode === 'playing') { ctx.globalAlpha = Math.min(1, ba * 6, (long - ba) * 3); var byy = h * (S.wave === 6 ? 0.45 : 0.2); text(fx.banner, w / 2, byy, tall ? 44 : 42, '#fff', 'center', true); wrap(fx.hint, w / 2, byy + (tall ? 46 : 42), tall ? 27 : 21 * Math.min(1.3, fs), w - 40); ctx.globalAlpha = 1; }
+    if (fx.tint > 0.02) { ctx.fillStyle = 'rgba(181,18,47,' + fx.tint * (calm ? 0.15 : 0.4) + ')'; ctx.fillRect(-60, -160, W + 120, H + 200); }
+    if (fx.flash > 0.02) { ctx.fillStyle = 'rgba(255,255,255,' + fx.flash + ')'; ctx.fillRect(-60, -160, W + 120, H + 200); }
+    ctx.restore(); hud();
+  }
+  function wrap(t, x, y, size, max) { ctx.font = '700 ' + size + 'px "Arial Rounded MT Bold","Avenir Next","Trebuchet MS",system-ui'; var row = ''; t.split(' ').forEach(function (w) { if (ctx.measureText(row + ' ' + w).width > max) { text(row, x, y, size, CREAM, 'center', true); y += size * 1.25; row = w; } else row += (row ? ' ' : '') + w; }); text(row, x, y, size, CREAM, 'center', true); }
+  function drawMoon(m) {
+    // Hangs over the far edge, grows as it falls, and cracks as it takes damage.
+    var k = m && m.mode === 'fall' ? 1 - (m.at - S.t) / (m.at - m.since) : 0, back = m && m.mode === 'rise' ? Math.max(0, 1 - (S.t - m.since) / 700) : 0, g = Math.max(k * k, back * back), r = 95 + g * S.w * 0.34, y = -25 + g * (S.h * 0.32);
+    if (!m) return; var hurt = 1 - m.hp / m.max; ctx.save(); ctx.globalAlpha = 1 - g * 0.6; ctx.translate(S.w / 2, y); circle(0, 0, r, '#fbeec2', INK, 4); [[-.4, -.2, .2], [.35, .1, .14], [-.1, .45, .17], [.2, -.45, .1]].forEach(function (c) { circle(c[0] * r, c[1] * r, c[2] * r, '#dccb95'); });
+    circle(-r * .25, r * .2, r * .07, INK); circle(r * .25, r * .2, r * .07, INK); line(-r * .14, r * .55, r * .14, r * .55, INK, 4); line(-r * .36, r * .02, -r * .16, r * .1, INK, 4); line(r * .36, r * .02, r * .16, r * .1, INK, 4);
+    for (var i = 0; i < Math.floor(hurt * 7); i++) { var a = i * 2.4; line(Math.cos(a) * r * .95, Math.sin(a) * r * .95, Math.cos(a + .25) * r * .55, Math.sin(a + .25) * r * .55, INK, 4); line(Math.cos(a + .25) * r * .55, Math.sin(a + .25) * r * .55, Math.cos(a) * r * .3, Math.sin(a) * r * .3, INK, 3); } ctx.restore();
+    var by = S.h - 24; ctx.fillStyle = INK; ctx.fillRect(S.w / 2 - 200, by, 400, 16); ctx.fillStyle = '#fbeec2'; ctx.fillRect(S.w / 2 - 197, by + 3, 394 * m.hp / m.max, 10); text('Moon', S.w / 2, by - 14, 16 * fs, CREAM, 'center', true);
+  }
+  function heart(x, y, s, full) { ctx.beginPath(); ctx.moveTo(x, y + s * .8); ctx.bezierCurveTo(x - s * 1.5, y - s * .2, x - s * .8, y - s * 1.1, x, y - s * .3); ctx.bezierCurveTo(x + s * .8, y - s * 1.1, x + s * 1.5, y - s * .2, x, y + s * .8); ctx.fillStyle = full ? '#ff5f6d' : '#082c33'; ctx.fill(); ctx.strokeStyle = CREAM; ctx.lineWidth = 2; ctx.stroke(); }
+  function hud() {
+    var f = S.frog, mx = f.max || cfg.hearts, s = tall ? 15 : 11, i, step = Math.min(s * 2.5, (tall ? 300 : 270) / mx);
+    for (i = 0; i < mx; i++) heart(OX + s + i * step, tall ? 30 : 26, s, S.mode === 'ready' || i < f.hp);
+    if (S.combo > 1) text(S.combo + ' in a row', W - OX, tall ? 30 : 26, 16 * fs + Math.min(8, S.combo / 2), S.t < S.rageUntil ? '#ff9d8a' : '#fff', 'right');
+    text(S.wave ? 'Wave ' + S.wave + ' of 6, ' + (S.foes.length + S.queue.length) + ' left' : 'Six waves', tall ? OX : W / 2, tall ? 66 : 20, 16 * fs, CREAM, tall ? 'left' : 'center', true);
+    // The meter: what perfect parries and flies pay into.
+    var bw = tall ? W - OX * 2 : 300, x = (W - bw) / 2, y = tall ? 88 : 42, hgt = tall ? 20 : 16, need = S.wave ? game.need() : 1;
+    ctx.fillStyle = '#082c33'; ctx.beginPath(); ctx.roundRect(x, y, bw, hgt, 8); ctx.fill(); ctx.fillStyle = GOLD; if (S.meter) { ctx.beginPath(); ctx.roundRect(x + 2, y + 2, Math.max(12, (bw - 4) * Math.min(1, S.meter / need)), hgt - 4, 6); ctx.fill(); }
+    var b = S.bank, label = b ? (S.reward === 'extra' ? '+' + b + (b > 1 ? ' picks' : ' pick') : 'Card +' + b) + ' next break' : '';
+    if (label) text(label, W - OX, tall ? 66 : 50, 15 * fs, GOLD, 'right');
+  }
+
+  function frame(now) {
+    var dt = Math.min(100, now - last);
+    if (!paused) {
+      if (S.mode === 'playing') {
+        // Bullet time and the freeze slow the clock that feeds the rules; the
+        // rules themselves never know what speed the screen runs at.
+        if (now >= frozen) { clock += dt * game.rate(); if (bot) bot.step(clock); else game.advance(clock); }
+      } else if (bot && S.mode === 'draft' && now > botPickAt) { var g = S.offer.findIndex(function (c) { return c.plus; }); lockCards = 0; take(g >= 0 ? g : Math.floor(Math.random() * S.offer.length)); }
+      var k = dt / 1000; fx.shake *= Math.pow(0.002, k); fx.flash *= Math.pow(0.004, k); fx.tint *= Math.pow(0.02, k); fx.swing *= Math.pow(0.001, k);
+      fx.sparks = fx.sparks.filter(function (p) { p.x += p.vx * k; p.y += p.vy * k; p.life -= k * 2.6; return p.life > 0; });
+      fx.words = fx.words.filter(function (p) { p.life -= k * 1.3; return p.life > 0; }); fx.gone = fx.gone.filter(function (p) { p.life -= k * 1.8; return p.life > 0; }); fx.rings.forEach(function (r) { r.life -= k * 2.5; });
+    }
+    last = now; draw(now); requestAnimationFrame(frame);
+  }
+  touch = !!(window.matchMedia && matchMedia('(pointer: coarse)').matches);
+  sliders(); newRun(false); requestAnimationFrame(frame);
+  // For tests and tuning from the console.
+  window.bounceBack = { game: function () { return game; }, run: newRun };
+})();
+</script>
+</body>
+</html>

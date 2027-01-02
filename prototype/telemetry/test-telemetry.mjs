@@ -118,7 +118,7 @@ test('exports Swarm rules, pattern mode, and every fly offset under one successf
   assert.ok(csv.includes('"2000","true","0","","1","1","1"'));
   assert.ok(csv.includes('""offsetsMs"":[-20,-48]'));
   assert.ok(csv.includes('""offsetMs"":70'));
-  assert.ok(csv.endsWith(',"health","pattern","","",""\r\n'));
+  assert.ok(csv.endsWith(',"health","pattern","","","",""\r\n'));
 });
 
 // Only the documented manual boss events and their known phase/gear values
@@ -210,6 +210,50 @@ test('validates and exports Surrounded strikes', async () => {
   const [session_id, prototype, version, part, play_time_ms, finished, events] = writes[0];
   const csv = sessionsCsv([{ session_id, prototype, version, batch: part, play_time_ms, finished, events }]);
   assert.ok(csv.includes('""name"":""strike"",""crowd"":1,""flow"":4,""offsetMs"":null,""points"":320'));
+});
+
+// Runs the real recorder into the real Worker, so the browser and the server
+// can't drift apart on what a roguelike run looks like.
+test('records, validates and exports a roguelike run', async () => {
+  const writes = [], sent = [];
+  const env = {
+    STATS: { prepare: () => ({ bind: (...args) => ({ run: () => writes.push(args) }) }) },
+    INGEST_LIMIT: { limit: async () => ({ success: true }) }
+  };
+  const send = body => worker.fetch(new Request(origin + path, {
+    method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+  }), env);
+  const core = readFileSync(new URL('../roguelike-parry/index.html', import.meta.url), 'utf8').match(/<script id="core">([\s\S]*?)<\/script>/)[1];
+  const rules = {};
+  runInNewContext(core, rules);
+  const window = { addEventListener: () => {} };
+  runInNewContext(readFileSync(new URL('./session.js', import.meta.url), 'utf8'), {
+    window, document: { hidden: false, addEventListener: () => {} }, location: { hostname: 'localhost' }, crypto, AbortSignal,
+    performance: { now: () => 1000 }, setInterval: () => {}, fetch: async (_url, options) => { sent.push(JSON.parse(options.body)); return { ok: true }; }
+  });
+  const stats = window.createParryTelemetry('roguelike-parry', '1.0.0', () => ({
+    ...rules.RogueParry.DEFAULTS, difficulty: 'Normal', reward: 'extra', startWave: 1, startLevels: 0
+  }));
+  const offered = Object.keys(rules.RogueParry.UPGRADES);
+  const rogue = (name, data) => stats.event('rogue', { name, watch: false, wave: 2, hearts: 6, data });
+  stats.start();
+  rogue('wave', {});
+  // Every upgrade the game can offer has to be one the Worker knows.
+  for (const id of offered) rogue('picked', { id, plus: 1, offered: [id] });
+  for (const by of ['club', 'arrow', 'pot', 'charge', 'moon']) rogue('hit', { by, hp: 3 });
+  rogue('gameOver', { bestCombo: 9 });
+  stats.finish();
+  assert.equal(sent.length, 1);
+  const [batch] = sent;
+  assert.equal((await send(batch)).status, 204);
+  const event = batch.events.find(e => e[2] === 'picked');
+  for (const bad of [[...event, 1], event.with(4, 'nope'), event.with(6, null), event.with(3, 7)]) {
+    assert.equal((await send({ ...batch, events: [bad] })).status, 400);
+  }
+  assert.equal((await send({ ...batch, prototype: 'pond-act' })).status, 400);
+  const [session_id, prototype, version, part, play_time_ms, finished, events] = writes[0];
+  const csv = sessionsCsv([{ session_id, prototype, version, batch: part, play_time_ms, finished, events }]);
+  assert.ok(csv.includes('""name"":""hit"",""wave"":2,""what"":""moon"",""number"":3'));
 });
 
 /** An in-memory database with every migration, behind the same calls as D1. */
