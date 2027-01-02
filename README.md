@@ -2,7 +2,7 @@
 
 A one-button action game about parrying increasingly absurd attacks, made by a small team for the 2027 AI Game Jam. It is due January 28, 2027, 11:59 PM CT.
 
-**We are still prototyping.** There are ten small prototypes, all equal, and none of them is the final game. The engine, art style, story and size are not decided.
+**We are still prototyping.** There are eleven small prototypes, all equal, and none of them is the final game. The engine, art style, story and size are not decided.
 
 - **Play them all:** https://parry.manlyredfish.com/
 - **See the ideas and open questions:** [game map](https://claude.ai/artifact/GartZUrs2jMNRFXiRWAqHq)

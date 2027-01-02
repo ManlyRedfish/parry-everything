@@ -170,6 +170,16 @@
         const flow = data.name === 'parry' || data.name === 'strike' ? d.flow : null;
         const points = { strike: d.banked, hit: d.lost, gameOver: d.score, won: d.score }[data.name] ?? null;
         record(['surrounded', playTime(), data.name, data.crowd, flow, data.name === 'parry' ? d.offsetMs : null, points]);
+      } else if (name === 'rogue' && prototype === 'roguelike-parry' && data.watch === false) {
+        // what and number depend on the event: which upgrade and how many bonus
+        // levels, what hit Frog and the hearts left, or the best combo at the end.
+        // offered keeps the cards that were passed over, to compare pick rates.
+        const d = data.data;
+        const [what, number, offered] = {
+          wave: [null, data.hearts, null], picked: [d.id, d.plus, d.offered], hit: [d.by, d.hp, null],
+          gameOver: [null, d.bestCombo, null], won: [null, d.bestCombo, null]
+        }[data.name] ?? [];
+        if (what !== undefined) record(['rogue', playTime(), data.name, data.wave, what, number, offered]);
       } else if (name === 'won' || name === 'lost') {
         finish();
       }

@@ -28,6 +28,10 @@ const controls = new Map([
     'hitShieldMs', 'gapCalmMs', 'gapFastMs', 'gapReadMs', 'hesitatePct', 'doubleGapMs', 'showCue', 'showTarget',
     'reduceShake', 'hitLossPct', 'firstSlowPct', 'difficulty', 'pace', 'music'
   ]],
+  ['roguelike-parry', [
+    'blockMs', 'perfectMs', 'graceMs', 'missWaitMs', 'ring', 'hearts', 'walk', 'safeMs', 'meterNeed', 'meterGrow',
+    'perfectFill', 'flyFill', 'pacePct', 'difficulty', 'reward', 'startWave', 'startLevels'
+  ]],
   ['swarm-parry', [
     'parryActiveMs', 'lateGraceMs', 'recoverMs', 'whiffMs', 'travelMs', 'swarmStart', 'growEveryWaves',
     'swarmMax', 'spreadMs', 'stragglerPct', 'gapMs', 'gapFloorMs', 'speedUpPct', 'patternUnitMs',
@@ -43,6 +47,8 @@ const difficulties = new Set(['Easy', 'Normal', 'Hard', 'Evil', 'Custom']);
 const bossEvents = new Set(['start', 'phase', 'parry', 'hit', 'failed', 'gear', 'won']);
 const pondEvents = new Set(['start', 'phase', 'parry', 'hit', 'failed', 'cleared', 'won']);
 const surroundedEvents = new Set(['start', 'phase', 'parry', 'whiff', 'hit', 'strike', 'gameOver', 'won']);
+const rogueUpgrades = new Set(['splitter', 'boomerang', 'bullet', 'shock', 'greedy', 'pinball', 'glass', 'hop']);
+const rogueHits = new Set(['club', 'arrow', 'pot', 'charge', 'moon']);
 const bossGear = new Set(['none', 'helmet', 'shield', 'gloves']);
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 // Every card on the main page, including the two Godot games without stats.
@@ -100,6 +106,16 @@ function validEvent(event, keys, playTimeMs, prototype) {
         (name === 'parry' ? integer(offset, -5000, 5000) : offset === null) &&
         (['strike', 'hit', 'gameOver', 'won'].includes(name) ? integer(points, 0, 10_000_000) : points === null);
     }
+    case 'rogue': {
+      const [, time, name, wave, what, number, offered] = event;
+      if (prototype !== 'roguelike-parry' || event.length !== 7 || !integer(time, 0, playTimeMs) ||
+          !integer(wave, 1, 6) || !integer(number, 0, 100_000)) return false;
+      if (name === 'picked') {
+        return rogueUpgrades.has(what) && Array.isArray(offered) && offered.length <= 3 && noRepeats(offered) &&
+          offered.includes(what) && offered.every(id => rogueUpgrades.has(id));
+      }
+      return offered === null && (name === 'hit' ? rogueHits.has(what) : ['wave', 'gameOver', 'won'].includes(name) && what === null);
+    }
     case 'settings': {
       const settings = event[2];
       return event.length === 3 && integer(event[1], 0, playTimeMs) && exactKeys(settings, keys) &&
@@ -107,6 +123,7 @@ function validEvent(event, keys, playTimeMs, prototype) {
           if (key === 'rules') return settings[key] === 'ko' || settings[key] === 'health';
           if (key === 'pattern') return settings[key] === 'random' || settings[key] === 'pattern';
           if (key === 'pace') return settings[key] === 'flow' || settings[key] === 'read';
+          if (key === 'reward') return settings[key] === 'extra' || settings[key] === 'strong';
           if (key === 'difficulty') return difficulties.has(settings[key]);
           if (flags.has(key)) return typeof settings[key] === 'boolean';
           if (key === 'stage') return integer(settings[key], 1, 4);
